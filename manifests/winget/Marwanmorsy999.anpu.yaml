@@ -1,27 +1,27 @@
 PackageIdentifier: Marwanmorsy999.anpu
-PackageVersion: 0.5.10
+PackageVersion: 0.5.11
 DefaultLocale: en-US
 ManifestType: version
 ManifestVersion: 1.6.0
 ---
 PackageIdentifier: Marwanmorsy999.anpu
-PackageVersion: 0.5.10
+PackageVersion: 0.5.11
 DefaultLocale: en-US
 ManifestType: installer
 ManifestVersion: 1.6.0
 Installers:
   - Architecture: x64
     InstallerType: zip
-    InstallerUrl: https://github.com/Marwanmorsy999/anpu/releases/download/v0.5.10/anpu_0.5.10_windows_amd64.zip
-    InstallerSha256: e7bd6940845df6abbe97a944bb31d33f3e8c85b1ca934e254911a5eb5c2a3f59
+    InstallerUrl: https://github.com/Marwanmorsy999/anpu/releases/download/v0.5.11/anpu_0.5.11_windows_amd64.zip
+    InstallerSha256: 68b2ce8249f1787545788036db8e81807a4adf3a9b7279fa654c74010071de35
   - Architecture: arm64
     InstallerType: zip
-    InstallerUrl: https://github.com/Marwanmorsy999/anpu/releases/download/v0.5.10/anpu_0.5.10_windows_arm64.zip
-    InstallerSha256: 7921de7010d2d0a8c39f43d4d56efbec523f7dbd4ad7dc3c08d31e2069704f9c
+    InstallerUrl: https://github.com/Marwanmorsy999/anpu/releases/download/v0.5.11/anpu_0.5.11_windows_arm64.zip
+    InstallerSha256: f38dcdebda70a4768fca0d1c30e5d5274b171cd88cc3d3a1bc7be4782080b756
 ManifestType: installer
 ---
 PackageIdentifier: Marwanmorsy999.anpu
-PackageVersion: 0.5.10
+PackageVersion: 0.5.11
 DefaultLocale: en-US
 ManifestType: defaultLocale
 ManifestVersion: 1.6.0

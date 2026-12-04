@@ -11,7 +11,7 @@
       in {
         packages.default = pkgs.buildGoModule {
           pname = "anpu";
-          version = "0.5.10";
+          version = "0.5.11";
           src = ./.;
           vendorHash = null;
           subPackages = [ "cmd/anpu" ];

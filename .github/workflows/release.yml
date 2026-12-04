@@ -129,6 +129,11 @@ jobs:
     permissions:
       contents: read
       packages: write
+    env:
+      # The repository path (lowercased for GHCR) and the release tag reach the
+      # run: blocks only through these variables, never by direct interpolation.
+      GHCR_REPO: ${{ github.repository }}
+      VERSION_TAG: ${{ github.ref_name }}
     steps:
       - name: Check out code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -146,7 +151,30 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Preflight default image tag
+        id: preflight-default
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="${GHCR_REPO,,}"
+          tag="${VERSION_TAG}"
+          token="$(curl -fsSL "https://ghcr.io/token?scope=repository:${repo}:pull" | jq -r .token)"
+          digest="$(curl -fsSI \
+            -H "Authorization: Bearer $token" \
+            -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json" \
+            "https://ghcr.io/v2/${repo}/manifests/${tag}" \
+            | tr -d '\r' | awk -F': ' 'tolower($1)=="docker-content-digest" {print $2}' || true)"
+          if [ -n "$digest" ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "digest=$digest" >> "$GITHUB_OUTPUT"
+            echo "Tag :${tag} already published (index digest ${digest}); skipping default build/push."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "Tag :${tag} not found; default build/push will run."
+          fi
+
       - name: Build and push default image
+        if: steps.preflight-default.outputs.exists != 'true'
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
@@ -156,7 +184,30 @@ jobs:
             ghcr.io/marwanmorsy999/anpu:latest
             ghcr.io/marwanmorsy999/anpu:${{ github.ref_name }}
 
+      - name: Preflight nuclei image tag
+        id: preflight-nuclei
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="${GHCR_REPO,,}"
+          tag="${VERSION_TAG}-nuclei"
+          token="$(curl -fsSL "https://ghcr.io/token?scope=repository:${repo}:pull" | jq -r .token)"
+          digest="$(curl -fsSI \
+            -H "Authorization: Bearer $token" \
+            -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json" \
+            "https://ghcr.io/v2/${repo}/manifests/${tag}" \
+            | tr -d '\r' | awk -F': ' 'tolower($1)=="docker-content-digest" {print $2}' || true)"
+          if [ -n "$digest" ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "digest=$digest" >> "$GITHUB_OUTPUT"
+            echo "Tag :${tag} already published (index digest ${digest}); skipping nuclei build/push."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "Tag :${tag} not found; nuclei build/push will run."
+          fi
+
       - name: Build and push nuclei variant
+        if: steps.preflight-nuclei.outputs.exists != 'true'
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
@@ -166,3 +217,37 @@ jobs:
           tags: |
             ghcr.io/marwanmorsy999/anpu:nuclei
             ghcr.io/marwanmorsy999/anpu:${{ github.ref_name }}-nuclei
+
+      - name: Report GHCR image digests
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="${GHCR_REPO,,}"
+          version="${VERSION_TAG}"
+          token="$(curl -fsSL "https://ghcr.io/token?scope=repository:${repo}:pull" | jq -r .token || true)"
+
+          resolve_digest() {
+            local tag="$1"
+            local digest
+            digest="$(curl -fsSI \
+              -H "Authorization: Bearer $token" \
+              -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json" \
+              "https://ghcr.io/v2/${repo}/manifests/${tag}" \
+              | tr -d '\r' | awk -F': ' 'tolower($1)=="docker-content-digest" {print $2}' || true)"
+            if [ -n "$digest" ]; then
+              printf '%s' "$digest"
+            else
+              printf 'unresolved'
+            fi
+          }
+
+          {
+            echo "### GHCR image index digests"
+            echo ""
+            echo "| Tag | Index digest |"
+            echo "|---|---|"
+            for tag in latest "$version" nuclei "${version}-nuclei"; do
+              echo "| \`:${tag}\` | $(resolve_digest "$tag") |"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"

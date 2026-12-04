@@ -1,10 +1,31 @@
 # Changelog
 
+## 0.5.11
+
+- **Behavior fix — double-charging (#110, #112)**: swscope, soap,
+  cachedeception, oauth, saml, faviconplus, debugpages, debugmethods (#110)
+  and VHost (#112) were calling `ChargeBudget` both in their payload loop
+  and inside their fetch closure, billing every probe twice and effectively
+  running on half the declared budget. Removed the redundant loop-level
+  `ChargeBudget` calls so each probe now charges exactly once inside its
+  fetch closure; on exhaustion no HTTP is issued; detection coverage
+  improves (full declared budget available).
+- **Tier-3 fixture-level parity matrix (#112)**: nine new fixture tests
+  (swscope, soap, cachedeception, oauth, saml, faviconplus, debugpages,
+  debugmethods, graphqlfp); vhost/brokenlink fixtures extended to drive
+  both charging paths. OriginIP remains uncovered — not fixture-driveable
+  until an httptest DNS stub/injection seam is extended (DNS seam added
+  for subdomains only).
+- **DNS testability seam in subdomains (#113)**: stubable `dnsLookup`
+  package var (test-only; no production behavior change).
+- **docs/budget-coverage.md (#114)**: 41-stage cap/parity coverage map.
+- **Merged remote-branch cleanup (#114)**: deleted seven fully-merged
+  remote branches after verifying each is an ancestor of `origin/main`.
+
 ## 0.5.10
 
 - **Tier-2 fixture-level budget parity (#105)**: parity tests for
   NoSQLExpand, Actuator, VHost, EncodePoly, APIConsole, CORSPlus.
-- **CT-log override (#100)**: configurable CT-log base URL.
 - **Trust refresh (#106)**: Scorecard 6.2 + advisory reconciliation.
 - **Hygiene (#107)**: release-train closure step, releases.md refresh.
 - **License & pins (#108)**: Apache-2.0 metadata consistency, full

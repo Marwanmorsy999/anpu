@@ -316,6 +316,67 @@ tar -xzf /tmp/anpu-rel/anpu_0.1.0_linux_amd64.tar.gz -C /tmp/anpu-bin
 
 Do not publish a release from a failing or unreviewed `main` branch.
 
+### Container image digests and safe reruns
+
+The `docker` job publishes two multi-arch images to GHCR: the default
+image (`:latest` and `:<version>`) and the Nuclei variant (`:nuclei` and
+`:<version>-nuclei`). Its final **Report GHCR image digests** step
+re-queries the registry live for all four tags and appends a
+`| Tag | Index digest |` table to `$GITHUB_STEP_SUMMARY`.
+
+**Quoting rule.** Only the index digests printed in `$GITHUB_STEP_SUMMARY`
+of the single successful workflow attempt are authoritative. Digests
+found in the logs of superseded attempts (failed runs, later reruns, or
+manually retried jobs) are not: a subsequent attempt may have replaced a
+tag after that log line was written. A re-pushed tag invalidates every
+digest previously quoted for it — re-query the registry and quote the
+fresh value rather than reusing an older one.
+
+**Reruns are safe.** Before each build, a read-only manifest HEAD checks
+the version-specific tag. If it already exists, that variant's
+build/push is skipped and its index digest stays stable across reruns.
+The two variants are gated independently: after a partial failure, a
+rerun resumes per variant, rebuilding only the one whose version tag is
+still missing. The version-less aliases (`:latest`, `:nuclei`) are
+refreshed only when a variant is actually built.
+
+**Anonymous verification (no credentials needed).** Anyone can resolve
+the current index digest of a tag with the registry token endpoint and
+a manifest HEAD:
+
+```sh
+tag="v0.5.11"   # also: latest, v0.5.11-nuclei, nuclei
+token="$(curl -fsSL "https://ghcr.io/token?scope=repository:marwanmorsy999/anpu:pull" | jq -r .token)"
+curl -fsSI \
+  -H "Authorization: Bearer $token" \
+  -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json" \
+  "https://ghcr.io/v2/marwanmorsy999/anpu/manifests/${tag}" \
+  | tr -d '\r' \
+  | awk -F': ' 'tolower($1)=="docker-content-digest" {print $2}'
+```
+
+The returned `docker-content-digest` header value is the index digest.
+For individual platform manifests use
+`docker buildx imagetools inspect ghcr.io/marwanmorsy999/anpu:${tag}`.
+
+**Authoritative index digests for v0.5.11** (re-verified anonymously
+against GHCR on 2026-12-05; release workflow run `47365335283`, the
+single successful `docker` attempt):
+
+| Tag | Index digest |
+|---|---|
+| `:v0.5.11`, `:latest` | `sha256:ccd14967cab57af86db2f91bfffda6b3c250768ccef306c12e9cb59b5e5cd2b2` |
+| `:v0.5.11-nuclei`, `:nuclei` | `sha256:17efd6d8ec474f46a0fc0bb480cb9425549c8277443adf31947eec3dd11f7fd7` |
+
+Child manifests of those indexes:
+
+| Variant / arch | Child digest |
+|---|---|
+| default / amd64 | `sha256:bad632011eb4d9e3e3689dee0b3e67f3037dec24c7123baafcc295c0bf2d6b8d` |
+| default / arm64 | `sha256:2b1aed3819afbca8b409472fd91d0875bcf1d0b3a42fc946ab71d85d2d0fec0c` |
+| nuclei / amd64 | `sha256:193e82b7e0f715ac795380cc91747fb80a6b07e6d1f560c0130270ab5724ae8f` |
+| nuclei / arm64 | `sha256:a128962dede3fe3319272bf24d84cbde92ad157fc82ce0864a94fd59f2bc200c` |
+
 ### Monthly cadence
 
 `.github/workflows/release-train.yml` runs on the 1st of each month

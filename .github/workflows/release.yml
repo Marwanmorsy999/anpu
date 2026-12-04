@@ -129,6 +129,11 @@ jobs:
     permissions:
       contents: read
       packages: write
+    env:
+      # The repository path (lowercased for GHCR) and the release tag reach the
+      # run: blocks only through these variables, never by direct interpolation.
+      GHCR_REPO: ${{ github.repository }}
+      VERSION_TAG: ${{ github.ref_name }}
     steps:
       - name: Check out code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -151,12 +156,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          tag="${{ github.ref_name }}"
-          token="$(curl -fsSL "https://ghcr.io/token?scope=repository:marwanmorsy999/anpu:pull" | jq -r .token)"
+          repo="${GHCR_REPO,,}"
+          tag="${VERSION_TAG}"
+          token="$(curl -fsSL "https://ghcr.io/token?scope=repository:${repo}:pull" | jq -r .token)"
           digest="$(curl -fsSI \
             -H "Authorization: Bearer $token" \
             -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json" \
-            "https://ghcr.io/v2/marwanmorsy999/anpu/manifests/${tag}" \
+            "https://ghcr.io/v2/${repo}/manifests/${tag}" \
             | tr -d '\r' | awk -F': ' 'tolower($1)=="docker-content-digest" {print $2}' || true)"
           if [ -n "$digest" ]; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
@@ -183,12 +189,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          tag="${{ github.ref_name }}-nuclei"
-          token="$(curl -fsSL "https://ghcr.io/token?scope=repository:marwanmorsy999/anpu:pull" | jq -r .token)"
+          repo="${GHCR_REPO,,}"
+          tag="${VERSION_TAG}-nuclei"
+          token="$(curl -fsSL "https://ghcr.io/token?scope=repository:${repo}:pull" | jq -r .token)"
           digest="$(curl -fsSI \
             -H "Authorization: Bearer $token" \
             -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json" \
-            "https://ghcr.io/v2/marwanmorsy999/anpu/manifests/${tag}" \
+            "https://ghcr.io/v2/${repo}/manifests/${tag}" \
             | tr -d '\r' | awk -F': ' 'tolower($1)=="docker-content-digest" {print $2}' || true)"
           if [ -n "$digest" ]; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
@@ -216,7 +223,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          token="$(curl -fsSL "https://ghcr.io/token?scope=repository:marwanmorsy999/anpu:pull" | jq -r .token || true)"
+          repo="${GHCR_REPO,,}"
+          version="${VERSION_TAG}"
+          token="$(curl -fsSL "https://ghcr.io/token?scope=repository:${repo}:pull" | jq -r .token || true)"
 
           resolve_digest() {
             local tag="$1"
@@ -224,7 +233,7 @@ jobs:
             digest="$(curl -fsSI \
               -H "Authorization: Bearer $token" \
               -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json" \
-              "https://ghcr.io/v2/marwanmorsy999/anpu/manifests/${tag}" \
+              "https://ghcr.io/v2/${repo}/manifests/${tag}" \
               | tr -d '\r' | awk -F': ' 'tolower($1)=="docker-content-digest" {print $2}' || true)"
             if [ -n "$digest" ]; then
               printf '%s' "$digest"
@@ -238,7 +247,7 @@ jobs:
             echo ""
             echo "| Tag | Index digest |"
             echo "|---|---|"
-            for tag in latest "${{ github.ref_name }}" nuclei "${{ github.ref_name }}-nuclei"; do
+            for tag in latest "$version" nuclei "${version}-nuclei"; do
               echo "| \`:${tag}\` | $(resolve_digest "$tag") |"
             done
           } >> "$GITHUB_STEP_SUMMARY"

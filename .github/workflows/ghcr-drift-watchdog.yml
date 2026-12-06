@@ -12,9 +12,9 @@
 #   Only a 404 on a pinned tag or a digest mismatch opens the issue.
 #
 # MAINTENANCE (once per release)
-#   Replace the four printf lines under BASELINE with the authoritative digests
-#   printed by that release run's "Report GHCR image digests" step summary
-#   (also recorded in docs/releases.md).
+#   Update .github/ghcr-baseline.txt with the authoritative digests printed by
+#   that release run's "Report GHCR image digests" step summary (also recorded
+#   in docs/releases.md), then dispatch once and expect four "ok" rows.
 #
 # DEPLOY
 #   1. Save as .github/workflows/ghcr-drift-watchdog.yml on the default branch.
@@ -47,14 +47,18 @@ jobs:
           set -euo pipefail
           repo="${GH_REPO,,}"
 
-          # ---- BASELINE (update once per release) ----
-          printf '%s\n' \
-            'latest sha256:ccd14967cab57af86db2f91bfffda6b3c250768ccef306c12e9cb59b5e5cd2b2' \
-            'v0.5.11 sha256:ccd14967cab57af86db2f91bfffda6b3c250768ccef306c12e9cb59b5e5cd2b2' \
-            'nuclei sha256:17efd6d8ec474f46a0fc0bb480cb9425549c8277443adf31947eec3dd11f7fd7' \
-            'v0.5.11-nuclei sha256:17efd6d8ec474f46a0fc0bb480cb9425549c8277443adf31947eec3dd11f7fd7' \
-            > baseline.tsv
-          # --------------------------------------------
+          # ---- BASELINE (committed data file; update once per release) ----
+          baseline_url="https://raw.githubusercontent.com/${repo}/${GITHUB_SHA}/.github/ghcr-baseline.txt"
+          if ! curl -fsSL "${baseline_url}" -o baseline.raw; then
+            echo "::error::pre-report failure: could not fetch .github/ghcr-baseline.txt; no manifest report produced."
+            exit 2
+          fi
+          grep -Ev '^(#|$)' baseline.raw > baseline.tsv
+          if [ ! -s baseline.tsv ]; then
+            echo "::error::pre-report failure: .github/ghcr-baseline.txt has no baseline entries; no manifest report produced."
+            exit 2
+          fi
+          # ---------------------------------------------------------------
 
           if ! token="$(curl -fsSL "https://ghcr.io/token?scope=repository:${repo}:pull" | jq -r '.token')"; then
             echo "::error::pre-report failure: could not obtain an anonymous GHCR token; no manifest report produced."

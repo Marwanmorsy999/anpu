@@ -1,0 +1,64 @@
+name: Release Checklist
+description: End-to-end checklist for cutting an ANPU release
+title: "Release v"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Maintainer release checklist, mirroring [docs/releases.md](https://github.com/Marwanmorsy999/anpu/blob/main/docs/releases.md) and the release workflow.
+        Do not publish a release from a failing or unreviewed `main`.
+
+  - type: input
+    id: version
+    attributes:
+      label: Release version
+      description: Semantic version being released.
+      placeholder: v0.5.12
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: pre-tag
+    attributes:
+      label: Before tagging
+      options:
+        - label: "`main` is green in CI and reviewed"
+          required: true
+        - label: "`CHANGELOG.md` contains the release notes"
+          required: true
+        - label: "`go build ./...`, `go vet ./...`, `go test -race ./...` pass"
+          required: true
+        - label: "Docker build passes"
+        - label: "`README.md`, `docs/cli.md`, `docs/configuration.md`, `docs/scanners.md` match the implementation"
+        - label: "Version/tag choice is intentional"
+
+  - type: checkboxes
+    id: publish
+    attributes:
+      label: Tag and publish
+      options:
+        - label: "Annotated tag created and pushed (e.g. `git tag vX.Y.Z && git push origin vX.Y.Z`)"
+          required: true
+        - label: "Release workflow (`release.yml`) is green for both `release` and `docker` jobs"
+          required: true
+        - label: "GitHub Release is published (non-draft) with the expected archives, SBOMs, `checksums.txt`, and `checksums.txt.sigstore.json`"
+
+  - type: checkboxes
+    id: post-release
+    attributes:
+      label: After publishing
+      options:
+        - label: "Downloaded artifact checksum matches, `cosign verify-blob` passes, and `gh attestation verify` passes"
+        - label: "Installer matrix, Homebrew, winget, and nix manifests pinned to the new version (post-release bump PR)"
+        - label: "Watchdog baseline updated in `.github/ghcr-baseline.txt` from the release run's docker job \"Report GHCR image digests\" step summary (the only citable source)"
+        - label: "`docs/releases.md` digest snippets updated in the same PR as the baseline change"
+        - label: "One `workflow_dispatch` of the watchdog after merge: four \"ok\" rows and no drift issue"
+        - label: "Release notes identify new features, fixes, limitations, and any breaking changes"
+
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes / deviations
+      description: Anything unusual about this release (waivers, reruns, digest changes, follow-ups).
+    validations:
+      required: false

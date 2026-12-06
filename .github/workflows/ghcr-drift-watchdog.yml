@@ -1,0 +1,140 @@
+# ghcr digest drift watchdog
+#
+# WHAT IT DOES
+#   Daily (and on demand) resolves this repo's public GHCR tags anonymously and
+#   compares each against the baseline recorded below. On a confirmed digest
+#   mismatch or a missing pinned tag it opens (or comments on) an issue titled
+#   "GHCR digest drift detected on <date>".
+#
+# WHAT IT DELIBERATELY DOES NOT DO
+#   A registry/network failure ("cannot verify") is not drift: the run goes red
+#   with ::error:: and no issue is opened, so a GHCR hiccup cannot spam issues.
+#   Only a 404 on a pinned tag or a digest mismatch opens the issue.
+#
+# MAINTENANCE (once per release)
+#   Replace the four printf lines under BASELINE with the authoritative digests
+#   printed by that release run's "Report GHCR image digests" step summary
+#   (also recorded in docs/releases.md).
+#
+# DEPLOY
+#   1. Save as .github/workflows/ghcr-drift-watchdog.yml on the default branch.
+#   2. Actions -> "ghcr digest drift watchdog" -> Run workflow. The first run
+#      should print four "ok" rows and open nothing.
+#
+# NOTE: closed drift issues can be deleted freely.
+#
+# permissions are job-level (not workflow-level) to keep Scorecard
+# Token-Permissions clean, matching release.yml's convention. GH_REPO is set at
+# job level because there is no checkout (anonymous registry reads only) and gh
+# cannot infer the repository from a git remote; run blocks read env vars only.
+name: ghcr digest drift watchdog
+
+on:
+  schedule:
+    - cron: "23 4 * * *"   # daily, deliberately off the hour
+  workflow_dispatch: {}
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    env:
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Resolve public tags anonymously and compare with baseline
+        run: |
+          set -euo pipefail
+          repo="${GH_REPO,,}"
+
+          # ---- BASELINE (update once per release) ----
+          printf '%s\n' \
+            'latest sha256:ccd14967cab57af86db2f91bfffda6b3c250768ccef306c12e9cb59b5e5cd2b2' \
+            'v0.5.11 sha256:ccd14967cab57af86db2f91bfffda6b3c250768ccef306c12e9cb59b5e5cd2b2' \
+            'nuclei sha256:17efd6d8ec474f46a0fc0bb480cb9425549c8277443adf31947eec3dd11f7fd7' \
+            'v0.5.11-nuclei sha256:17efd6d8ec474f46a0fc0bb480cb9425549c8277443adf31947eec3dd11f7fd7' \
+            > baseline.tsv
+          # --------------------------------------------
+
+          if ! token="$(curl -fsSL "https://ghcr.io/token?scope=repository:${repo}:pull" | jq -r '.token')"; then
+            echo "::error::pre-report failure: could not obtain an anonymous GHCR token; no manifest report produced."
+            exit 2
+          fi
+
+          # Prints "<http-status> <index-digest>". Never treats an HTTP error as
+          # a successful resolution: 404 means the pinned tag is missing,
+          # anything else non-200 means the registry could not be verified.
+          resolve() {
+            local out status digest
+            out="$(curl -sSI \
+              -H "Authorization: Bearer ${token}" \
+              -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json" \
+              "https://ghcr.io/v2/${repo}/manifests/$1")" || return 1
+            status="$(printf '%s\n' "${out}" | head -n 1 | tr -d '\r' | awk '{print $2}')"
+            digest="$(printf '%s\n' "${out}" | tr -d '\r' | awk -F': ' 'tolower($1)=="docker-content-digest" {print $2}')"
+            printf '%s %s\n' "${status:-0}" "${digest}"
+          }
+
+          drift=0
+          unverifiable=0
+          {
+            echo "## GHCR digest drift"
+            echo ""
+            echo "Resolved at $(date -u '+%Y-%m-%dT%H:%M:%SZ') against the baseline recorded in \`.github/workflows/ghcr-drift-watchdog.yml\`."
+            echo ""
+            echo "| Tag | Expected (baseline) | Resolved | Verdict |"
+            echo "|---|---|---|---|"
+          } > drift.md
+
+          while read -r tag expected; do
+            actual=""
+            verdict=""
+            if ! resolved="$(resolve "${tag}")"; then
+              verdict="UNVERIFIABLE (registry unreachable)"
+              unverifiable=1
+            else
+              status="${resolved%% *}"
+              actual="${resolved#* }"
+              if [ "${status}" = "404" ]; then
+                verdict="MISSING (tag not found)"
+                drift=1
+              elif [ "${status}" != "200" ] || [ -z "${actual}" ]; then
+                verdict="UNVERIFIABLE (HTTP ${status})"
+                unverifiable=1
+              elif [ "${actual}" != "${expected}" ]; then
+                verdict="DRIFT"
+                drift=1
+              else
+                verdict="ok"
+              fi
+            fi
+            echo "| \`${tag}\` | \`${expected}\` | \`${actual:-unresolvable}\` | ${verdict} |" >> drift.md
+          done < baseline.tsv
+
+          cat drift.md >> "${GITHUB_STEP_SUMMARY}"
+
+          if [ "${unverifiable}" -ne 0 ]; then
+            echo "::error::pre-report failure: at least one tag could not be verified (registry/network), which is not drift; no issue will be opened."
+            exit 2
+          fi
+          if [ "${drift}" -ne 0 ]; then
+            : > drift-detected
+            exit 1
+          fi
+
+      - name: Open or update the drift issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ ! -f drift-detected ]; then
+            echo "No confirmed drift (pre-report failure or no report); not opening an issue."
+            exit 0
+          fi
+          existing="$(gh issue list --state open --search "GHCR digest drift in:title" --json number --jq '.[0].number // empty')"
+          if [ -n "${existing}" ]; then
+            gh issue comment "${existing}" --body-file drift.md
+          else
+            gh issue create --title "GHCR digest drift detected on $(date -u '+%Y-%m-%d')" --body-file drift.md
+          fi

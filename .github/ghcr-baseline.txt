@@ -1,0 +1,14 @@
+# Authoritative GHCR image index digests for the drift watchdog.
+# One "<tag> <index-digest>" pair per line; blank lines and #-comments are ignored.
+#
+# Source (the only citable one): the release run's docker job
+# "Report GHCR image digests" step summary, mirrored in docs/releases.md.
+# Update once per release, in the same PR that updates the docs/releases.md
+# digest snippets, then dispatch the watchdog once and expect four "ok" rows.
+#
+# v0.5.11 baseline:
+
+latest sha256:ccd14967cab57af86db2f91bfffda6b3c250768ccef306c12e9cb59b5e5cd2b2
+v0.5.11 sha256:ccd14967cab57af86db2f91bfffda6b3c250768ccef306c12e9cb59b5e5cd2b2
+nuclei sha256:17efd6d8ec474f46a0fc0bb480cb9425549c8277443adf31947eec3dd11f7fd7
+v0.5.11-nuclei sha256:17efd6d8ec474f46a0fc0bb480cb9425549c8277443adf31947eec3dd11f7fd7

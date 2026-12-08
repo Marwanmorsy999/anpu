@@ -188,6 +188,38 @@ func TestRenderMarkdownProvenanceLine(t *testing.T) {
 	if !strings.Contains(got, "fixture sha256:unknown;") {
 		t.Fatalf("empty fixture digest must render unknown:\n%s", got)
 	}
+	// A Version containing newlines is flattened by the renderer itself:
+	// the provenance line must not split, and the output line count must
+	// match the clean-input rendering.
+	clean := RenderMarkdown(results, "http://x", []string{"safe"}, 1, prov)
+	dirtyProv := Provenance{
+		GeneratedAt:   time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
+		Version:       "1.2.3\ninjected\r\nline",
+		FixtureSHA256: "abcdef0123456789abcdef\n",
+	}
+	dirty := RenderMarkdown(results, "http://x", []string{"safe"}, 1, dirtyProv)
+	wantDirty := fmt.Sprintf("_Provenance: generated 2026-01-02T03:04:05Z; anpu 1.2.3injectedline; host %s/%s %d CPU(s); fixture sha256:abcdef012345; runs=1._",
+		runtime.GOOS, runtime.GOARCH, runtime.NumCPU())
+	if !strings.HasSuffix(dirty, wantDirty+"\n") {
+		t.Fatalf("newline-bearing version must be flattened:\nwant suffix %q\ngot:\n%s", wantDirty, dirty)
+	}
+	if strings.Count(dirty, "\n") != strings.Count(clean, "\n") {
+		t.Fatalf("provenance line split across lines: dirty has %d lines, clean has %d\ndirty:\n%s",
+			strings.Count(dirty, "\n")+1, strings.Count(clean, "\n")+1, dirty)
+	}
+	// A Version that is only whitespace/newlines sanitizes to empty and
+	// renders as unknown.
+	dirtyProv.Version = " \n\r\n "
+	if got := RenderMarkdown(results, "http://x", []string{"safe"}, 1, dirtyProv); !strings.Contains(got, "; anpu unknown;") {
+		t.Fatalf("whitespace-only version must render unknown:\n%s", got)
+	}
+	// Zero-value Provenance renders unknowns, not 0001-01-01 or blanks.
+	gotZero := RenderMarkdown(results, "http://x", []string{"safe"}, 1, Provenance{})
+	wantZero := fmt.Sprintf("_Provenance: generated unknown; anpu unknown; host %s/%s %d CPU(s); fixture sha256:unknown; runs=1._",
+		runtime.GOOS, runtime.GOARCH, runtime.NumCPU())
+	if !strings.HasSuffix(gotZero, wantZero+"\n") {
+		t.Fatalf("zero provenance mismatch:\nwant suffix %q\ngot:\n%s", wantZero, gotZero)
+	}
 }
 
 func TestCheckIgnoresProvenanceButNotVerdicts(t *testing.T) {

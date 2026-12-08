@@ -28,7 +28,7 @@ func TestAPIVersionBudgetParity(t *testing.T) {
 			_, _ = w.Write([]byte(`{"api":"baseline"}`))
 			return
 		}
-		_, _ = w.Write([]byte(fmt.Sprintf(`{"version":"sibling","padding":"%s"}`, strings.Repeat("x", 40+len(r.URL.Path)))))
+		_, _ = fmt.Fprintf(w, `{"version":"sibling","padding":"%s"}`, strings.Repeat("x", 40+len(r.URL.Path)))
 	}))
 	defer srv.Close()
 

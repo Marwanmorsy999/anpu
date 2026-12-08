@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased — engine quality series (Phases 0–6)
+
+- **Phase 0 safety net**: hermetic unit tests + fixtures (soft-404 shells, WAF block, Burp/ZAP/HAR/Nuclei samples) for DedupKey, scoring, diff/drift, import parsers, RiskGrade/CSV/MD, soft404 Jaccard, and wrapper host/parser helpers — `go test ./...` is no longer vacuous.
+- **Phases 1–2 finding credibility + FP hardening**: corroboration contract (High needs baseline + control + second signal; single-technique capped + needs-review); XSS baseline/control/context, cmdi baseline-subtract + echo-guard (never Critical), smuggling/timing caps, Nuclei/ZAP evidence-unavailable caps, dedup `disputed-sources` path; shared `fpmatch` package, fixed soft404 core, root-shell + WAF vetoes across exposure engines, expanded CDN matching, archiveurls/originip dead-logic fixes.
+- **Phase 3 ultra confirmations**: XSS second tag family → High confidence, cmdi second metachar family clears review, blind-timing delay scaling → High/High (smuggling deliberately uncapped); soft404 baselines probe random paths even for query-bearing targets.
+- **Phase 4 wrapper honesty**: `anpu tools` reports all 84 tools with real states/prereqs/costs/hints; public-suffix host handling; ANSI-tolerant parsers with loud JSON-drift warnings; fail-open yield/API gates; `ANPU_TOOL_BUDGET_SEC` cumulative cap.
+- **Phase 5 operator UX**: `scan --csv/--md`, `query --dir`, `history --target/--json`, `show --severity/--limit/--long` + phase timings, shared target normalization, documented diff/drift/watch identity models, dead terminal banner removed, worst-first HTML.
+- **Phase 6 decomposition**: `scan.go` 1818 → ~740 lines (`runtime.go`, `client.go`, `reports.go`, `pipeline_stages.go`, `modules.go`, `targets.go`); checkpoints versioned (legacy/future files restart fresh with a warning). Pre/post binaries verified byte-identical findings on advanced + ultra fixture scans.
+
 ## 0.5.11
 
 - **Behavior fix — double-charging (#110, #112)**: swscope, soap,
@@ -217,7 +226,6 @@ not recorded when the release shipped.
   check, and a cosign version matrix.
 
 ## 0.5.1
-## 0.5.1
 
 - **Validation depth**: ground-truth YAML, per-analyzer precision/recall, docker-compose targets, metrics script.
 - **CI**: validation job green with 0 skipped.
@@ -240,15 +248,6 @@ not recorded when the release shipped.
 - **Native packages**: `.deb`, `.rpm`, `.apk`, and Arch (`.pkg.tar.zst`) packages for amd64 and arm64.
 
 
-## Unreleased — engine quality series (Phases 0–6)
-
-- **Phase 0 safety net**: hermetic unit tests + fixtures (soft-404 shells, WAF block, Burp/ZAP/HAR/Nuclei samples) for DedupKey, scoring, diff/drift, import parsers, RiskGrade/CSV/MD, soft404 Jaccard, and wrapper host/parser helpers — `go test ./...` is no longer vacuous.
-- **Phases 1–2 finding credibility + FP hardening**: corroboration contract (High needs baseline + control + second signal; single-technique capped + needs-review); XSS baseline/control/context, cmdi baseline-subtract + echo-guard (never Critical), smuggling/timing caps, Nuclei/ZAP evidence-unavailable caps, dedup `disputed-sources` path; shared `fpmatch` package, fixed soft404 core, root-shell + WAF vetoes across exposure engines, expanded CDN matching, archiveurls/originip dead-logic fixes.
-- **Phase 3 ultra confirmations**: XSS second tag family → High confidence, cmdi second metachar family clears review, blind-timing delay scaling → High/High (smuggling deliberately uncapped); soft404 baselines probe random paths even for query-bearing targets.
-- **Phase 4 wrapper honesty**: `anpu tools` reports all 84 tools with real states/prereqs/costs/hints; public-suffix host handling; ANSI-tolerant parsers with loud JSON-drift warnings; fail-open yield/API gates; `ANPU_TOOL_BUDGET_SEC` cumulative cap.
-- **Phase 5 operator UX**: `scan --csv/--md`, `query --dir`, `history --target/--json`, `show --severity/--limit/--long` + phase timings, shared target normalization, documented diff/drift/watch identity models, dead terminal banner removed, worst-first HTML.
-- **Phase 6 decomposition**: `scan.go` 1818 → ~740 lines (`runtime.go`, `client.go`, `reports.go`, `pipeline_stages.go`, `modules.go`, `targets.go`); checkpoints versioned (legacy/future files restart fresh with a warning). Pre/post binaries verified byte-identical findings on advanced + ultra fixture scans.
-
 ## 0.4.0
 
 - **Dependency and toolchain security fixes**: `golang.org/x/net` v0.58.0 → **v0.60.0** (fixes GO-2026-6599/6600/6610/6611/6612/6617) and the build toolchain pinned to **Go 1.27.2** (fixes the reachable `net/http`, `net/http/internal/http2`, `crypto/tls` and `mime/multipart` stdlib advisories). `govulncheck` now reports only the single pre-existing, ID-scoped `GO-2026-5932` waiver; no waiver was widened and no gate was disabled. The `go` directive stays `1.26.0`, so the module keeps its broad toolchain range while CI, the Dockerfile and the `toolchain` line all use 1.27.2.
@@ -258,7 +257,7 @@ not recorded when the release shipped.
 - **Docker**: multi-stage image with a non-root user, CGO disabled and digest-pinned bases, plus an optional `anpu:nuclei` variant (`docker build --target anpu-nuclei`) so the `advanced`/`ultra` profiles get real Nuclei template coverage in-container; both variants are built and smoke-tested in CI.
 - **Release signing and verification docs**: `docs/releases.md` now matches the pipeline exactly — SHA-256 checksums, keyless cosign signature bundle over `checksums.txt`, and GitHub build-provenance attestations — with corrected archive naming (Windows ships `.zip`, not `.tar.gz`) and a concrete first-release tagging and verification walkthrough.
 
-## 0.3.1 (Unreleased)
+## 0.3.1
 
 - **Wrapper vectors go live (verified against owned targets)**: `openredirex` runs stdin URLs at `-c 10` with a `[FOUND]`-chain parser (Medium, redirectpack bar); `dotdotpwn` runs the http-module read-only confirm (`-f /etc/hosts`, depth 4, adversarial-gated) with a `VULNERABLE!` parser (High, lfipack bar) — `-k localhost` per upstream EXAMPLES, since the verdict is pattern-gated and `/etc/hosts` never contains `root:`. Both stages show `[ok]` with zero warnings on clean targets.
 - **Jsluice native port (upstream archived, technique ported not wrapped)**: greedy quoted-string URL harvest with browser-style joinery (rooted, protocol-relative, asset-relative) plus a 14-pattern secret pack over already-fetched asset bodies (≤9 requests, dedup-aligned titles). Fixture-verified; bare relative refs must contain a path separator so minified-bundle fragments (`.split(`, `Math.trunc(`) never become endpoints — vondera.app diff holds at endpoints ±0.

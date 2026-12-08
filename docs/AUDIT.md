@@ -3,6 +3,12 @@
 Audit date: 2026-10-17 · Scope: README, docs/, cmd/, internal/, Dockerfile, .goreleaser.yaml, .github/workflows/, install scripts.
 Baseline: `go build ./...`, `go vet ./...`, `go test ./...` all pass on the audited commit (windows/amd64, go1.27.1).
 
+> **Superseded note (2026-12-08):** The Section 2 findings that `anpu version`
+> and `anpu doctor` are not registered are superseded. Both commands were
+> added in the 0.4.0 cycle and are now registered in `cmd/anpu/root.go`
+> (`newVersionCmd`, `newDoctorCmd`). The original findings below are kept
+> unchanged as the dated audit record.
+
 ## 1. README links and anchors
 
 | Link / anchor in README.md | Resolves? |
@@ -40,8 +46,8 @@ Commands registered in `cmd/anpu/root.go` (+ subcommands): `scan`, `safe`, `adva
 | `anpu query` / `anpu import` / `anpu feeds update/check` / `anpu wordlists update` | YES |
 | `anpu drift` / `anpu bench` / `anpu search` | YES |
 | `anpu --version` / `-v` | YES (cobra `Version` field) |
-| **`anpu version`** | **NO — not registered.** Only the `--version` flag exists. `main.go` rewrite passes the token `version` through, but no subcommand matches, so `anpu version` falls through to root help instead of printing the version. |
-| **`anpu doctor`** | **NO — not registered.** Required by task 4. |
+| **`anpu version`** | **NO — not registered.** Only the `--version` flag exists. `main.go` rewrite passes the token `version` through, but no subcommand matches, so `anpu version` falls through to root help instead of printing the version. (Superseded 2026-12-08 — see note at top of this file.) |
+| **`anpu doctor`** | **NO — not registered.** Required by task 4. (Superseded 2026-12-08 — see note at top of this file.) |
 
 ## 3. Hardcoded path separators
 

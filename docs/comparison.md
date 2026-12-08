@@ -29,7 +29,7 @@ Reference: [internal/http/client.go](../internal/http/client.go).
 
 | | nuclei | ANPU |
 |---|---|---|
-| What it covers | Thousands of community templates for CVEs, misconfigs, exposures | A subset of exposure checks implemented natively in Go; optional nuclei integration in ultra profile ([internal/integrations](../internal/integrations)) |
+| What it covers | Thousands of community templates for CVEs, misconfigs, exposures | A subset of exposure checks implemented natively in Go; optional nuclei integration in the advanced/ultra profiles when available ([internal/integrations](../internal/integrations)) |
 | Detection method | Template matching against responses | Native analyzers + optional nuclei invocation |
 | What ANPU does NOT do | — | Does not ship or maintain a template ecosystem; when nuclei is absent, ANPU degrades to its embedded fallback with a warning |
 

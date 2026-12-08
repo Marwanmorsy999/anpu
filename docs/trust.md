@@ -122,8 +122,10 @@ updates enabled (Dependabot PRs already configured in-repo).
 
 - **Branch protection (human, biggest lever)** -- checklist below;
   flips Branch-Protection 0 -- ~10 and helps Code-Review.
-- **First signed release (v1.0 train)** -- flips Signed-Releases once
-  `v*` artifacts carry cosign + SLSA provenance.
+- **Signed-release provenance detection** -- already shipped: every
+  `v*` release since v0.5.8 carries cosign + SLSA provenance and
+  Signed-Releases scores 8 (5 of last 5 signed); the remaining lever
+  is Scorecard detecting the provenance automatically.
 - **Second reviewer (human, structural)** -- the only fix for
   Code-Review on a solo project.
 - **Dependabot cadence** -- owns the Vulnerabilities tail; the

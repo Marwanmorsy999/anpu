@@ -1,9 +1,9 @@
 # CLI Reference
 
-ANPU exposes 23 commands: `scan`, `safe`, `advanced`, `ultra`, `watch`,
+ANPU exposes 24 commands: `scan`, `safe`, `advanced`, `ultra`, `watch`,
 `bench`, `diff`, `drift`, `history`, `import`, `query`, `serve`, `show`,
 `verify`, `completion`, `doctor`, `feeds`, `help`, `plugin`, `search`,
-`tools`, `version`, and `wordlists`.
+`tools`, `update`, `version`, and `wordlists`.
 
 Shorthand: `anpu <target> [flags]` rewrites to `anpu scan <target> [flags]`,
 so the most common invocation needs no subcommand. Canonical profiles are
@@ -35,7 +35,7 @@ time (`-ldflags -X`, see `.goreleaser.yaml`); source builds report the
 version only. `anpu doctor` prints the same build metadata alongside the
 DB path, Nuclei status, and report-directory writability.
 
-ANPU stores scan history locally in `~/.anpu/anpu.db` by default. The database is created automatically when a command needs it.
+ANPU stores scan history locally in an `anpu.db` file under its data directory, created automatically when a command needs it. The data directory resolves in this order: the `--data-dir` flag, then the `ANPU_HOME` environment variable, then `os.UserConfigDir()/anpu` (for example `$XDG_CONFIG_HOME/anpu` on Linux, `%AppData%\anpu` on Windows, and `~/Library/Application Support/anpu` on macOS), then `~/.anpu`, then a relative `.anpu` fallback.
 
 
 ## `anpu update`
@@ -90,14 +90,13 @@ anpu scan
 | `--proxy-pool` | empty | Path to file with proxy URLs (one per line, `http/https/socks5`) for RoundRobin per-request rotation with healthcheck. |
 | `--rate-limit` | `0` | Max requests per second across all stages (0 = unlimited); ghost defaults to adaptive 2 rps when unset. |
 | `--delay` | `0` | Fixed inter-request delay (stacks with `--rate-limit`); ghost uses Pareto 800-3500ms lognormal when unset. |
-| `--proxy` | empty | Route all HTTP traffic through an `http/https/socks5` proxy (fixed via `x/net/proxy` SOCKS5 dialer). |
+| `--proxy` | empty | Route all HTTP traffic through an `http/https/socks5` proxy (e.g. Burp at `http://127.0.0.1:8080`; SOCKS5 via the `x/net/proxy` dialer); `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` env are honored when unset. |
 | `--fail-on <severity>` | `none` | Return non-zero when findings meet or exceed `low`, `medium`, `high`, or `critical`. |
 | `--skip-pre-check` | `false` | Skip the initial connectivity check. |
 | `--quiet` | `false` | Suppress info-severity findings from terminal output (reports unchanged). |
 | `--silent` | `false` | Suppress banner, stage lines, and summary for clean piped output (reports still written). |
 | `--plain` | `false` | ASCII markers (`[ok]/[!!]/[--]`) and `#` banner instead of unicode blocks. |
 | `--no-banner` | `false` | Suppress the banner (target line still shown unless `--silent`). |
-| `--proxy <url>` | empty | Route all HTTP traffic through an `http/https/socks5` proxy (e.g. Burp at `http://127.0.0.1:8080`); `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` env honored when unset. |
 | `--stdin` | `false` | Read targets (one URL per line) from stdin: `cat targets.txt \| anpu scan --stdin`. |
 | `--list, -l <file>` | empty | Read targets (one URL per line) from a file. |
 | `--jsonl` | `false` | Stream findings as JSON lines to stdout for piping (implies `--silent`). |
@@ -264,6 +263,14 @@ anpu tools install --all --level advanced --yes
 Single installs print the recipe and ask for confirmation first (default No; `--yes` skips the prompt; piped stdin without `--yes` refuses so nothing installs silently). `--all` always requires `--yes` and lists the plan. `scan --auto-install` likewise announces every tool it may fetch and confirms once, unless `--yes` is given (with `--stdin` targets it proceeds with a notice, since the prompt would eat a target line).
 
 Fuzzers additionally need `ANPU_WORDLIST`, code tools `ANPU_CODE_DIR`, mass-DNS tools `ANPU_RESOLVERS` before their stages will run.
+
+### `anpu tools verify`
+
+Audit installed registry binaries against the SHA-256 recorded when `anpu tools install` put them on disk: every installed binary is re-hashed and compared with its install-time record. Any binary that changed since install is reported as drift, and ANPU refuses to execute drifted binaries at run time until the host is audited and the tool is reinstalled to re-baseline (`anpu tools install <tool> --force`). The command exits non-zero when any binary has drifted.
+
+```sh
+anpu tools verify
+```
 
 `--csv` / `--md` / `--junit` write finding exports alongside the scan (same filename stem as the other reports); `show <id> --export --format csv|md|junit` re-renders them later from history. JUnit marks medium-and-above findings as failures (one testsuite per scan) for CI parsers.
 

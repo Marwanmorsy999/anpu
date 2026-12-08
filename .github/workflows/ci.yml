@@ -316,6 +316,17 @@ jobs:
            docker run --rm anpu:ci-nuclei doctor | tee /tmp/nuclei-doctor.txt
            grep -Eq 'version[[:space:]]*:' /tmp/nuclei-doctor.txt
            if grep -q 'no version response' /tmp/nuclei-doctor.txt; then echo "::error::nuclei doctor did not report a version"; exit 1; fi
+          # Nuclei version label: the nuclei image must carry the pinned
+          # Dockerfile ARG value; the default image must not carry it at all.
+          expected="$(grep -E '^ARG NUCLEI_VERSION=' Dockerfile | head -n1 | cut -d= -f2)"
+          echo "expected nuclei version (Dockerfile NUCLEI_VERSION): $expected"
+          if [ -z "$expected" ]; then echo "::error::could not extract NUCLEI_VERSION from Dockerfile"; exit 1; fi
+          actual="$(docker inspect -f '{{index .Config.Labels "io.anpu.nuclei.version"}}' anpu:ci-nuclei)"
+          echo "anpu:ci-nuclei io.anpu.nuclei.version label: $actual"
+          if [ "$actual" != "$expected" ]; then echo "::error::anpu:ci-nuclei label io.anpu.nuclei.version is '$actual', expected '$expected'"; exit 1; fi
+          dflt="$(docker inspect -f '{{index .Config.Labels "io.anpu.nuclei.version"}}' anpu:ci)"
+          echo "anpu:ci io.anpu.nuclei.version label: '$dflt'"
+          if [ -n "$dflt" ]; then echo "::error::default image anpu:ci must not set io.anpu.nuclei.version, got '$dflt'"; exit 1; fi
 
   # GoReleaser config validity + a real snapshot build. This is the local
   # equivalent of `goreleaser check && goreleaser release --snapshot`, so

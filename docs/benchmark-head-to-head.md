@@ -66,6 +66,8 @@ Pure-logic unit tests (synthetic inputs; no servers, no anpu binary):
 python tests/bench/test_head_to_head.py
 ```
 
+Precondition: Ports 8901 and 8902 must be free before running.
+
 The harness starts the fixture on `http://127.0.0.1:8901` (subprocess,
 `sys.executable`, with `BENCH_ACCESS_LOG` pointed at the output
 directory) and the negative control on `http://127.0.0.1:8902`
@@ -89,16 +91,17 @@ JSON files above, `fixture-access.jsonl`, `control-access.jsonl`
 `summary.md`. Misses are data, not harness failure: the harness exits 0
 when measurement succeeded, and nonzero only on harness/infrastructure
 errors (fixture never ready, bench command failure, parse errors).
-Child servers are always terminated afterwards unless
-`--keep-servers-on-failure` is passed.
+Child servers are terminated in a `finally` block after the run — on
+success and on failure alike — except when a failure occurred and
+`--keep-servers-on-failure` was passed, in which case they are left
+running for inspection.
 
 ### External-tool slot
 
 Set `HEAD_TO_HEAD_TOOL_CMD` to a shell command template containing
 `{target}` and `{out}` to run an external tool once per target (15-minute
 timeout each; requests counted from the same fixture/control deltas;
-output collected at `{out}`). The harness never installs tools. Unset,
-the slot records exactly:
+output collected at `{out}`). HEAD_TO_HEAD_TOOL_CMD is executed via the shell — only ever set it to a command you trust. It is never set by CI. The harness never installs tools. Unset, the slot records exactly:
 
 > not run (no command configured; nuclei scope equivalence must be declared before any run per protocol §3.4.1)
 
@@ -224,13 +227,18 @@ every one applies to the spike numbers above:
 - Signal-level matching flatters multi-engine tools (any engine's HIT
   counts) and hides dead rules — ANPU's own notes prove this matters.
 - Findings counts wobble with discovery timing (safe totals observed
-  8-12 across runs); verdicts are stabler than counts.
+  8-12 across runs — a calibration figure from `docs/benchmark.md` /
+  section 3.5, not derived from this spike); verdicts are stabler than
+  counts.
 - Request counts are only comparable if both sides count at the
   fixture; client-side counters (including ANPU's ledger) can drift
   from wire reality when a stage is bypassed.
 - Wall time on loopback mostly measures the scanner's own scheduling,
-  not target behaviour; advanced ~5min in CI is dominated by
-  active-probe timeouts, which a faster network would change.
+  not target behaviour; advanced ~5min in CI (a calibration/CI-comment
+  figure from `docs/benchmark.md` / section 3.5, not derived from this
+  spike — cf. the measured advanced wall time in
+  [Spike results](#spike-results)) is dominated by active-probe
+  timeouts, which a faster network would change.
 - Install-time comparisons are environment-sensitive (module proxy
   caches, Docker Hub availability, template downloads) and expire
   with each upstream release cadence; install times were not

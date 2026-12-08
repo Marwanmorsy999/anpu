@@ -113,6 +113,36 @@ class TestMedianVerdicts(unittest.TestCase):
         self.assertEqual(median["median_outcome"], "tie")
         self.assertFalse(median["stable"])
 
+    def test_surprise_hit_majority_is_not_genuine_miss(self):
+        # Expected-miss signal HIT in 3/5 runs: median verdict is
+        # surprise-hit, which genuine_misses must not report as a MISS.
+        records = []
+        for outcome in ("HIT", "HIT", "MISS", "HIT", "MISS"):
+            records.append(make_record(
+                "safe", 1.0, 1, 0, 1,
+                [signal("exposed-env", "miss-expected", outcome)]))
+        median = hh.summarize_signal_runs(records)
+        self.assertEqual(median["exposed-env"]["median_outcome"], "HIT")
+        self.assertEqual(median["exposed-env"]["median_verdict"], "surprise-hit")
+        self.assertTrue(median["exposed-env"]["stable"])
+        self.assertEqual(hh.genuine_misses(median), [])
+
+    def test_tie_no_majority_not_stable_and_not_genuine_miss(self):
+        # 2 HIT / 2 MISS: no majority (>n/2) exists, so the median is a
+        # tie, stable is False, and the signal is not counted as a
+        # genuine miss (genuine_misses only follows median_verdict MISS).
+        records = []
+        for outcome in ("HIT", "MISS", "HIT", "MISS"):
+            records.append(make_record(
+                "safe", 1.0, 0, 0, 0,
+                [signal("weak-headers", "hit", outcome)]))
+        median = hh.summarize_signal_runs(records)
+        self.assertEqual(median["weak-headers"]["median_outcome"], "tie")
+        self.assertEqual(median["weak-headers"]["median_verdict"], "tie")
+        self.assertFalse(median["weak-headers"]["stable"])
+        self.assertEqual(median["weak-headers"]["hits"], 2)
+        self.assertEqual(hh.genuine_misses(median), [])
+
     def test_single_run_majority_is_that_run(self):
         records = [make_record("advanced", 5.0, 0, 0, 0,
                                [signal("s", "hit", "MISS")])]

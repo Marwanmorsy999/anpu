@@ -18,10 +18,13 @@ Protocol (docs/research/competitive-benchmarks.md section 3.4):
 
 External competitor slot: set ``HEAD_TO_HEAD_TOOL_CMD`` to a shell
 command template containing ``{target}`` and ``{out}`` placeholders to
-run an external tool once per target. Unset (the spike default), the
-slot is recorded as not run -- competitor scope equivalence (e.g.
-nuclei default templates vs ANPU advanced) must be declared before
-any external run. This harness never installs competitors.
+run an external tool once per target. HEAD_TO_HEAD_TOOL_CMD is executed via the shell — only ever set it to a command you trust. It is never set by CI.
+Unset (the spike default), the slot is recorded as not run --
+competitor scope equivalence (e.g. nuclei default templates vs ANPU
+advanced) must be declared before any external run. This harness never
+installs competitors.
+
+Precondition: Ports 8901 and 8902 must be free before running.
 
 Usage:
     go build -o anpu ./cmd/anpu
@@ -577,6 +580,12 @@ class ControlHandler(BaseHTTPRequestHandler):
     do_PATCH = _reject
     do_OPTIONS = _reject
     do_TRACE = _reject
+    do_DEBUG = _reject
+    do_TRACK = _reject
+    do_TEST = _reject
+    # CONNECT is deliberately left unhandled: its request target is
+    # authority-form (host:port), not a path this control serves, so it
+    # falls through to the default 501 like any unimplemented method.
 
 
 class _ControlServer(ThreadingHTTPServer):
@@ -621,12 +630,22 @@ def wait_for_http(url, timeout=READY_TIMEOUT_SECONDS, proc=None):
         if proc is not None and proc.poll() is not None:
             raise RuntimeError(
                 f"fixture server exited early (rc={proc.poll()}) waiting for {url}")
+        ready = False
         try:
             with urllib.request.urlopen(url, timeout=2) as response:
-                if 200 <= response.status < 400:
-                    return
+                ready = 200 <= response.status < 400
         except Exception as exc:  # connection refused while booting, etc.
             last_error = exc
+        if ready:
+            # Re-check the child after readiness: if it already exited, a
+            # stale server owns the port and answered instead of ours.
+            if proc is not None and proc.poll() is not None:
+                raise RuntimeError(
+                    f"fixture server exited early (rc={proc.poll()}) after "
+                    f"{url} became ready — a stale server may own port "
+                    f"{FIXTURE_PORT}; ports 8901 and 8902 must be free "
+                    f"before running")
+            return
         time.sleep(0.25)
     raise RuntimeError(f"target at {url} never became ready: {last_error}")
 

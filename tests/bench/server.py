@@ -80,17 +80,21 @@ class Handler(BaseHTTPRequestHandler):
         # adding handlers or changing any response. log_message is a
         # no-op above, so stdout stays clean exactly as before.
         if ACCESS_LOG_PATH:
-            entry = {
-                "ts": time.time(),
-                "method": self.command,
-                "path": self.path,
-            }
             try:
+                # Built inside the try with getattr defaults: for early
+                # parse errors (bad request line/version, >64K line)
+                # self.path/self.command may not exist yet, and logging
+                # must never break the error response being sent.
+                entry = {
+                    "ts": time.time(),
+                    "method": getattr(self, "command", "?"),
+                    "path": getattr(self, "path", "?"),
+                }
                 with _ACCESS_LOG_LOCK:
                     with open(ACCESS_LOG_PATH, "a", encoding="utf-8") as fh:
                         fh.write(json.dumps(entry) + "\n")
                         fh.flush()
-            except OSError:
+            except Exception:
                 # Access logging must never break fixture responses.
                 pass
 

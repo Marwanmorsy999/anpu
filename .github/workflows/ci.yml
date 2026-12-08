@@ -47,6 +47,14 @@ jobs:
       - name: Test with race detector and coverage
         run: go test -race -coverprofile=coverage.out -covermode=atomic ./...
 
+      - name: Fuzz smoke (import parsers)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          go test -run=NONE -fuzz='^FuzzParseHAR$' -fuzztime=10s ./internal/importx/
+          go test -run=NONE -fuzz='^FuzzParseBurp$' -fuzztime=10s ./internal/importx/
+          go test -run=NONE -fuzz='^FuzzParseZAP$' -fuzztime=10s ./internal/importx/
+
       - name: Coverage summary
         run: go tool cover -func=coverage.out | tail -20
 

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/Marwanmorsy999/anpu/internal/bench"
 	"github.com/Marwanmorsy999/anpu/pkg/models"
+	versionpkg "github.com/Marwanmorsy999/anpu/pkg/version"
 )
 
 func newBenchCmd() *cobra.Command {
@@ -234,7 +237,14 @@ func runBench(cmd *cobra.Command, target, profilesFlag, format, out, gtPath, ref
 			return err
 		}
 	case "markdown":
-		output = bench.RenderMarkdown(firstResults, target, profiles, runs)
+		fixtureSHA := ""
+		if data, err := os.ReadFile(gtPath); err == nil { // #nosec G304 -- operator-specified bench input path, same file LoadGroundTruth read.
+			sum := sha256.Sum256(data)
+			fixtureSHA = hex.EncodeToString(sum[:])
+		}
+		version := strings.NewReplacer("\n", " ", "\r", " ").Replace(versionpkg.Full())
+		prov := bench.Provenance{GeneratedAt: time.Now().UTC(), Version: version, FixtureSHA256: fixtureSHA}
+		output = bench.RenderMarkdown(firstResults, target, profiles, runs, prov)
 	default:
 		output = bench.RenderTable(firstResults, durations)
 	}

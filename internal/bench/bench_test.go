@@ -1,10 +1,13 @@
 package bench
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Marwanmorsy999/anpu/pkg/models"
 )
@@ -149,7 +152,8 @@ func TestRenderMarkdownDeterministic(t *testing.T) {
 			},
 		}}
 	}
-	a, b := RenderMarkdown(mk(), "http://x", []string{"safe"}, 1), RenderMarkdown(mk(), "http://x", []string{"safe"}, 1)
+	prov := Provenance{GeneratedAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), Version: "1.2.3", FixtureSHA256: "abcdef0123456789"}
+	a, b := RenderMarkdown(mk(), "http://x", []string{"safe"}, 1, prov), RenderMarkdown(mk(), "http://x", []string{"safe"}, 1, prov)
 	if a != b {
 		t.Fatal("markdown must be deterministic")
 	}
@@ -157,6 +161,61 @@ func TestRenderMarkdownDeterministic(t *testing.T) {
 		if !strings.Contains(a, want) {
 			t.Fatalf("markdown missing %q:\n%s", want, a)
 		}
+	}
+}
+
+func TestRenderMarkdownProvenanceLine(t *testing.T) {
+	results := []ProfileResult{{
+		Profile: "safe", Total: 1, Confirmed: 1,
+		Signals: []SignalOutcome{
+			{SignalID: "a", Description: "first", Expected: ExpectHit, Outcome: OutcomeHIT, Verdict: VerdictOK, Gated: true},
+		},
+	}}
+	prov := Provenance{
+		GeneratedAt:   time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
+		Version:       "1.2.3",
+		FixtureSHA256: "abcdef0123456789abcdef",
+	}
+	got := RenderMarkdown(results, "http://x", []string{"safe"}, 1, prov)
+	want := fmt.Sprintf("_Provenance: generated 2026-01-02T03:04:05Z; anpu 1.2.3; host %s/%s %d CPU(s); fixture sha256:abcdef012345; runs=1._",
+		runtime.GOOS, runtime.GOARCH, runtime.NumCPU())
+	if !strings.HasSuffix(got, want+"\n") {
+		t.Fatalf("provenance line mismatch:\nwant suffix %q\ngot:\n%s", want, got)
+	}
+	// Empty fixture digest renders as unknown rather than a truncated hash.
+	prov.FixtureSHA256 = ""
+	got = RenderMarkdown(results, "http://x", []string{"safe"}, 1, prov)
+	if !strings.Contains(got, "fixture sha256:unknown;") {
+		t.Fatalf("empty fixture digest must render unknown:\n%s", got)
+	}
+}
+
+func TestCheckIgnoresProvenanceButNotVerdicts(t *testing.T) {
+	mk := func(outcome, verdict string) []ProfileResult {
+		return []ProfileResult{{
+			Profile: "safe", Total: 1, Confirmed: 1,
+			Signals: []SignalOutcome{
+				{SignalID: "a", Description: "first", Expected: ExpectHit, Outcome: outcome, Verdict: verdict, Gated: true},
+			},
+		}}
+	}
+	prov1 := Provenance{GeneratedAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), Version: "1.2.3", FixtureSHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+	prov2 := Provenance{GeneratedAt: time.Date(2027, 6, 7, 8, 9, 10, 0, time.UTC), Version: "9.9.9", FixtureSHA256: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+	base := RenderMarkdown(mk(OutcomeHIT, VerdictOK), "http://x", []string{"safe"}, 1, prov1)
+	p := filepath.Join(t.TempDir(), "doc.md")
+	doc := MarkerStart + "\n" + strings.TrimSpace(base) + "\n" + MarkerEnd + "\n"
+	if err := os.WriteFile(p, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Only the provenance line differs: must still pass.
+	alt := RenderMarkdown(mk(OutcomeHIT, VerdictOK), "http://x", []string{"safe"}, 1, prov2)
+	if err := CheckSection(p, alt); err != nil {
+		t.Fatalf("provenance-only drift must pass: %v", err)
+	}
+	// A gated signal verdict flips (provenance also differs): must fail.
+	flipped := RenderMarkdown(mk(OutcomeMISS, VerdictMISS), "http://x", []string{"safe"}, 1, prov2)
+	if err := CheckSection(p, flipped); err == nil {
+		t.Fatal("gating verdict drift must fail even when provenance differs")
 	}
 }
 

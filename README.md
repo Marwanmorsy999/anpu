@@ -246,7 +246,7 @@ The fixture is a deliberately vulnerable local app; see
 ## 5. Architecture
 
 ```text
-cmd/anpu/              CLI entry point (scan, safe, advanced, ultra, history, show, diff, watch, tools, search)
+cmd/anpu/              CLI entry point (24 commands: scan, safe, advanced, ultra, search, history, show, diff, verify, watch, tools, query, import, feeds, wordlists, drift, bench, serve, plugin, version, doctor, update, completion, help)
 
 internal/
   scanner/              scanner interface, target validation, pipeline orchestrator
@@ -311,7 +311,7 @@ See [docs/ci-cd.md](docs/ci-cd.md) for a complete GitHub Actions example and [do
 ### GitHub Action
 
 ```yaml
-- uses: Marwanmorsy999/anpu/action@v0.5.2
+- uses: Marwanmorsy999/anpu/action@v0.5.11
   with:
     target: https://staging.example.com
     profile: advanced

@@ -84,7 +84,7 @@ jobs:
           {
             echo "## GHCR digest drift"
             echo ""
-            echo "Resolved at $(date -u '+%Y-%m-%dT%H:%M:%SZ') against the baseline recorded in \`.github/workflows/ghcr-drift-watchdog.yml\`."
+            echo "Resolved at $(date -u '+%Y-%m-%dT%H:%M:%SZ') against the baseline recorded in \`.github/ghcr-baseline.txt\`."
             echo ""
             echo "| Tag | Expected (baseline) | Resolved | Verdict |"
             echo "|---|---|---|---|"

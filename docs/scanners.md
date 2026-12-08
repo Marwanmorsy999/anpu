@@ -54,9 +54,9 @@ ANPU combines built-in analyzers with an optional Nuclei integration. The scanne
 | BrokenLink | Same-host broken links, soft-404 baseline | All | ≤22 reqs (10 links) | No |
 | OriginIP | Origin-IP signals (CNAME/DNS/direct-IP title) | All | ≤3 GETs | No |
 | ExposedGit | Exposed .git, dual-marker detection-only (never fetches objects) | Advanced/Ultra | ≤4 GETs | No |
-| ExposedConfig | Exposed SVN/HG/BZR/ENV/DS_Store markers | Advanced/Ultra | ≤7 GETs | No |
-| Actuator | Spring Actuator pack (heapdump HEAD-only, never downloaded) | Advanced/Ultra | ≤12 reqs | No |
-| DebugPages | Laravel/Telescope/phpinfo/server-status/trace/elmah/pprof-index | Advanced/Ultra | ≤9 GETs | No |
+| ExposedConfig | Exposed SVN/HG/BZR/ENV/DS_Store markers | Advanced/Ultra | ≤8 GETs | No |
+| Actuator | Spring Actuator pack (heapdump HEAD-only, never downloaded) | Advanced/Ultra | ≤14 reqs | No |
+| DebugPages | Laravel/Telescope/phpinfo/server-status/trace/elmah/pprof-index | Advanced/Ultra | ≤10 GETs | No |
 | OAuthAnalyzer | OIDC discovery + implicit-flow check, endpoints harvested | Advanced/Ultra | ≤6 GETs | No |
 | SAMLMetadata | SAML EntityDescriptor + SSO endpoint harvest | Advanced/Ultra | ≤5 GETs | No |
 | CSWSH | WebSocket handshake with foreign Origin (0 frames sent) | Advanced/Ultra | ≤4 raw dials | No |
@@ -72,7 +72,7 @@ ANPU combines built-in analyzers with an optional Nuclei integration. The scanne
 | PolicyHeaders | HSTS preload readiness when HSTS is present (presence gaps live in the Headers posture finding) | All | 1 GET | No |
 | CookiePrefix | __Host-/__Secure- attribute rule audit | All | ≤3 GETs | No |
 | APIVersion | Sibling API version fuzz + endpoint harvest | Advanced/Ultra | ≤11 reqs | No |
-| APIConsole | GraphiQL/Altair/RapiDoc/Redoc walk + schema harvest | Advanced/Ultra | ≤11 GETs | No |
+| APIConsole | GraphiQL/Altair/RapiDoc/Redoc walk + schema harvest | Advanced/Ultra | ≤12 GETs | No |
 | VHost | Bounded vhost discovery via Host override, 12 names | Advanced/Ultra | ≤13 GETs | No |
 | GraphQLFP | Typename probe + engine identify, endpoints harvested | Advanced/Ultra | ≤8 reqs | No |
 | GraphQLSchema | Introspection disclosure test, read-only | Advanced/Ultra | ≤3 reqs | No |
@@ -88,13 +88,13 @@ ANPU combines built-in analyzers with an optional Nuclei integration. The scanne
 | CertHistory | crt.sh age + subdomain harvest (target untouched) | All | 1 archive req | No |
 | AXFRPlus | Zone-transfer sweep across all NS (names only) | Advanced/Ultra | DNS-only | No |
 | SubPermute | Offline permutation + DNS confirm | All | ≤50 DNS | No |
-| BackupPlus | 30-suffix vendored expansion | Advanced/Ultra | ≤61 GETs | No |
+| BackupPlus | 30-suffix vendored expansion | Advanced/Ultra | ≤62 GETs | No |
 | FaviconPlus | 8-path icon sweep + hash groups | Advanced/Ultra | ≤9 GETs | No |
 | DebugMethods | DEBUG/TRACE/TEST live probes, empty bodies | Advanced/Ultra | ≤8 reqs | No |
 | EncodePoly | Encoding canary matrix, no exploit payloads | Advanced/Ultra | ≤13 GETs | No |
 | DiffOracle | Boolean oracle differential, repeat-stable | Advanced/Ultra | ≤8 GETs | No |
 | GFClassify | GF-pattern classifier, fully offline | All | 0 reqs | No |
-| Soap | SOAP/WSDL discovery + op harvest, no envelope POSTs | Advanced/Ultra | ≤9 GETs | No |
+| Soap | SOAP/WSDL discovery + op harvest, no envelope POSTs | Advanced/Ultra | ≤10 GETs | No |
 | Nsecwalk | NSEC chain walk (40 hops), NSEC3 detect | Advanced/Ultra | DNS-only | No |
 | Wafdetect | Canary block-behavior matrix + vendor ID | Advanced/Ultra | ≤5 GETs | No |
 | Oauthpack | redirect_uri confusion pack, Location inspected never followed | Advanced/Ultra | ≤17 reqs | No |
@@ -116,7 +116,7 @@ Wave 0 infra: `internal/integrations/registry.go` holds install recipes for 80+ 
 
 ## Wave 2 — external wrappers
 
-All 84 free binaries run through one data-driven runner (`internal/integrations/generic.go` + `specs.go`): real CLI vectors with read-only/bounded flags, timeout + 2MB output caps, structured parsing where output shapes are stable (ffuf/gobuster/wfuzz/dirsearch hits, nikto lines, nmap/masscan/rustscan ports, wpscan/semgrep/trivy/osv/grype/searchsploit JSON, openredirex `[FOUND]` chains → Medium, dotdotpwn `VULNERABLE!` verdicts → High), plus URL/host mining and a summary finding carrying the exact repro command. openredirex runs stdin URLs at `-c 10`; dotdotpwn runs the http-module read-only confirm (`-f /etc/hosts` + `-k localhost` per upstream EXAMPLES, depth 4, adversarial-gated) and keeps its own run report in its Reports directory. **Zero installs needed:** when a binary is absent (or `--auto-install` fails), the stage runs its embedded native fallbacks (`specs.go: embeddedFallbacks`) — e.g. ffuf → Dirs+BackupPlus, subzy → Takeover+TakeoverPlus, jsluice → the native Jsluice port + secrets pack — and names them in an `*-embedded` finding. Fallbacks already enabled as native stages are filtered out at pipeline build, so nothing probes twice; a fully covered stage disables with an install pointer. Missing prerequisites (`ANPU_CODE_DIR`, parameterized URL) warn-and-skip; mass-DNS resolvers default to public DNS; adversarial tools need `--adversarial --confirm-authorized`. The 9 remaining manual-recipe tools (ssrfmap, nosqlmap, graphqlmap, jwt_tool, hakoriginfinder, jsluice, anew, massdns, mobsf) run as embedded-only stages — ANPU never guesses their CLI flags. Per-tool request budgets are enforced globally via the ledger (`hiddenparams` 64, `backupplus` 61, `apiversion`/`apiconsole` 11). Toggles live in `ModuleConfig` `wrapper` tags (`--only ffuf`, `external:` YAML map). `anpu tools install <name>` (or `--all --yes`, or `--auto-install` mid-scan) adds full binary depth, verified on PATH/Go-bin including `go env`-based detection when `GOPATH` is unset. Genuinely non-embeddable: screenshots (need headless Chrome), MobSF (needs your APK + operator server), anpu's own `anew`/massdns utils.
+All 84 free binaries run through one data-driven runner (`internal/integrations/generic.go` + `specs.go`): real CLI vectors with read-only/bounded flags, timeout + 2MB output caps, structured parsing where output shapes are stable (ffuf/gobuster/wfuzz/dirsearch hits, nikto lines, nmap/masscan/rustscan ports, wpscan/semgrep/trivy/osv/grype/searchsploit JSON, openredirex `[FOUND]` chains → Medium, dotdotpwn `VULNERABLE!` verdicts → High), plus URL/host mining and a summary finding carrying the exact repro command. openredirex runs stdin URLs at `-c 10`; dotdotpwn runs the http-module read-only confirm (`-f /etc/hosts` + `-k localhost` per upstream EXAMPLES, depth 4, adversarial-gated) and keeps its own run report in its Reports directory. **Zero installs needed:** when a binary is absent (or `--auto-install` fails), the stage runs its embedded native fallbacks (`specs.go: embeddedFallbacks`) — e.g. ffuf → Dirs+BackupPlus, subzy → Takeover+TakeoverPlus, jsluice → the native Jsluice port + secrets pack — and names them in an `*-embedded` finding. Fallbacks already enabled as native stages are filtered out at pipeline build, so nothing probes twice; a fully covered stage disables with an install pointer. Missing prerequisites (`ANPU_CODE_DIR`, parameterized URL) warn-and-skip; mass-DNS resolvers default to public DNS; adversarial tools need `--adversarial --confirm-authorized`. The 9 remaining manual-recipe tools (ssrfmap, nosqlmap, graphqlmap, jwt_tool, hakoriginfinder, jsluice, anew, massdns, mobsf) run as embedded-only stages — ANPU never guesses their CLI flags. Per-tool request budgets are enforced globally via the ledger (`hiddenparams` 64, `backupplus` 62, `apiversion` 11, `apiconsole` 12). Toggles live in `ModuleConfig` `wrapper` tags (`--only ffuf`, `external:` YAML map). `anpu tools install <name>` (or `--all --yes`, or `--auto-install` mid-scan) adds full binary depth, verified on PATH/Go-bin including `go env`-based detection when `GOPATH` is unset. Genuinely non-embeddable: screenshots (need headless Chrome), MobSF (needs your APK + operator server), anpu's own `anew`/massdns utils.
 
 ## Wave 3 — keyless feeds
 

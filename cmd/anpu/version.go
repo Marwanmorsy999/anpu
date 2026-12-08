@@ -18,8 +18,9 @@ forms are identical by construction, both rendering
 version.Full() from pkg/version.
 
 The version, commit, and build date are injected at release time by
-GoReleaser (see .goreleaser.yaml). Source builds report the version only,
-with the commit and date shown as "unknown".`,
+GoReleaser (see .goreleaser.yaml), and each of commit and date appears
+in the output only when it has a known (non-empty, non-"unknown")
+value. Source builds therefore report the version only.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// Routed through cmd.OutOrStdout() (not bare fmt.Printf) so the

@@ -53,13 +53,13 @@ jobs:
     timeout-minutes: 20
     steps:
       - id: anpu
-        uses: Marwanmorsy999/anpu/action@v0.5.2
+        uses: Marwanmorsy999/anpu/action@v0.5.11
         with:
           target: https://staging.example.com
           profile: advanced
           fail-on: high
           sarif: "true"
-          # version: v0.3.1  # pin for reproducible gates
+          # version: v0.5.11  # pin for reproducible gates
           # comment: "true"  # PR comment with grade + top findings
 
       - name: Upload SARIF report

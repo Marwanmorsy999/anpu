@@ -24,12 +24,12 @@ against `checksums.txt`, verify the cosign signature over
 Useful overrides:
 
 ```sh
-ANPU_VERSION=v0.3.1 install.sh            # pin a version
+ANPU_VERSION=v0.5.11 install.sh            # pin a version
 ANPU_INSTALL_DIR=$HOME/.local/bin install.sh  # unprivileged install
 ```
 
 ```powershell
-$env:ANPU_VERSION = "v0.3.1"
+$env:ANPU_VERSION = "v0.5.11"
 $env:ANPU_INSTALL_DIR = "C:\tools\anpu"
 ```
 
@@ -291,7 +291,7 @@ git tag v0.1.0
 git push origin v0.1.0
 
 # 2. Wait for .github/workflows/release.yml to finish: it builds the
-#    5-target matrix (linux/darwin/windows × amd64/arm64), publishes
+#    6-target matrix (linux/darwin/windows × amd64/arm64), publishes
 #    checksums.txt, attests SLSA provenance, signs with cosign, and runs
 #    a post-publish smoke test.
 

@@ -22,7 +22,7 @@ ANPU is best positioned not as another scanning primitive, but as an
 opinionated, supply-chain-transparent scan pipeline: one local-first CLI
 (safe profile by default, zero external dependencies) that runs native
 analyzers plus optional external engines (Nuclei, ZAP, httpx, subfinder,
-dalfox, ~80 wrapper binaries), deduplicates everything into one
+dalfox, 84 wrapper binaries), deduplicates everything into one
 evidence-backed finding model with sources preserved, scores it
 deterministically with per-finding explanations, and ships signed,
 attested, checksum-verified releases whose published misses are gated in
@@ -195,7 +195,7 @@ into `anpu scan` profiles, findings skip scoring/dedup/history
 (`docs/plugins.md`); Nuclei templates are consumed from an installed
 nuclei binary with profile-scoped tags (`--nuclei-tags` override),
 never downloaded by ANPU itself (`docs/scanners.md` Nuclei section,
-`docs/ci-cd.md:136-138`); ~84 wrapper binaries via one data-driven
+`docs/ci-cd.md:136-138`); 84 wrapper binaries via one data-driven
 runner with embedded fallbacks (`docs/scanners.md` Wave 2);
 keyless feeds (KEV/EPSS opt-in/URLhaus/ThreatFox/OSV) refresh only via
 explicit commands (`docs/scanners.md` Wave 3); `watch` cron/interval
@@ -207,8 +207,8 @@ with webhook/Discord/Telegram fan-out; GitHub Action
 | # | Drift | Evidence |
 |---|---|---|
 | D1 | `AUDIT.md` (2026-10-17) says `anpu version` and `anpu doctor` are NOT registered | Code registers both (`cmd/anpu/version.go`, `doctor.go`, `root.go:89-90`); added in 0.4.0 cycle (`CHANGELOG.md` 0.4.0). The audit is a dated snapshot, but nothing in the file marks its command findings superseded |
-| D2 | `docs/cli.md:3-6` "23 commands" list omits `update` (its own section exists at `:41-48`) and `tools verify`; duplicate `--proxy` rows at `:93` and `:100`; DB path written as `~/.anpu/anpu.db` (`:38`) while 0.4.0 moved data dir to `os.UserConfigDir()` with `--data-dir`/`ANPU_HOME` (`CHANGELOG.md` 0.4.0) | `cmd/anpu/root.go`, `update.go`, `tools.go` |
-| D3 | README architecture line lists only 10 commands (`README.md:249`) | `root.go` registers 24 top-level commands (incl. safe/advanced/ultra shorthands) |
+| D2 | `docs/cli.md:3-6` "23 commands" list omits `update` (its own section exists at `:41-48`); `tools verify` is a subcommand of `tools`, and its absence from the documented `tools` section (`docs/cli.md` documents `tools install`, not `verify`) is the substantive point, rather than a missing top-level command; duplicate `--proxy` rows at `:93` and `:100`; DB path written as `~/.anpu/anpu.db` (`:38`) while 0.4.0 moved data dir to `os.UserConfigDir()` with `--data-dir`/`ANPU_HOME` (`CHANGELOG.md` 0.4.0) | `cmd/anpu/root.go`, `update.go`, `tools.go` |
+| D3 | README architecture line lists only 10 commands (`README.md:249`) | `root.go` exposes 24 top-level commands (22 `AddCommand` calls plus cobra `completion`/`help`; incl. safe/advanced/ultra shorthands) |
 | D4 | `docs/comparison.md:32` says nuclei integration is "in ultra profile" | `docs/scanners.md` Nuclei row and `README.md:285` say advanced/ultra when available |
 | D5 | `docs/scanners.md` request counts disagree with declared budgets in `docs/budget-coverage.md` / `pipeline_stages.go`: BackupPlus <=61 vs 62, Actuator <=12 vs 14, DebugPages <=9 vs 10, ExposedConfig <=7 vs 8, APIConsole <=11 vs 12, Soap <=9 vs 10 | `pipeline_stages.go` Budget values are the enforced caps; scanners.md numbers appear to be pre-consolidation counts |
 | D6 | `CHANGELOG.md` duplicate `0.5.1` heading (`:219-220`); "Unreleased — engine quality series" sits between 0.5.1 and 0.4.0 (`:243`); `0.3.1 (Unreleased)` mid-file (`:261`) | File order vs its own 0.5.9 note "strict reverse-chronological order" (`:43`) |
@@ -219,8 +219,9 @@ with webhook/Discord/Telegram fan-out; GitHub Action
 | D11 | GHCR watchdog report text still says baseline is recorded in the workflow file, though baseline moved to `.github/ghcr-baseline.txt` (de23902, PR #122) | `ghcr-drift-watchdog.yml` drift.md header vs `docs/trust.md`/baseline file comments |
 | D12 | `cmd/anpu/version.go:21-22` help text says source builds show commit/date "unknown"; `pkg/version.Full()` hides unknown sentinels (`version.go:24-47`) | `docs/cli.md:33-35` has the correct behaviour |
 | D13 | `docs/trust.md:125-126` roadmap "First signed release (v1.0 train)" vs its own table (Signed-Releases 8, "5 of last 5") and Section "Release artifacts (v0.5.8+)" (`:83-96`) | `docs/trust.md` internal inconsistency |
+| D14 | `docs/releases.md:293-294` first-release example says "5-target matrix (linux/darwin/windows × amd64/arm64)" — that product is 6 targets, not 5 | `docs/releases.md:60-64` table lists 3 OSes × 2 architectures = 6 targets; `.goreleaser.yaml` builds the same 3 goos × 2 goarch |
 
-None of D1-D13 changes runtime behaviour; all are docs/help-text
+None of D1-D14 changes runtime behaviour; all are docs/help-text
 accuracy items. They matter because ANPU's positioning *is* accuracy
 about claims.
 
@@ -510,7 +511,7 @@ Nothing is ranked P1 without a file/issue pointer.
 
 | # | Item | Evidence | Effort | Risk |
 |---|---|---|---|---|
-| P1-1 | Docs-drift fix bundle: D2 (cli command list, duplicate `--proxy`, DB path), D3 (README architecture list), D5 (reconcile scanners.md counts to pipeline budgets), D7/D8 (action pin + releases.md pin examples), D12 (version help text), D13 (trust roadmap line) | Section 2.4 table, file:line each | S | Low: docs-only; scanners.md numbers must be re-derived from `pipeline_stages.go`, not hand-edited guesses |
+| P1-1 | Docs-drift fix bundle: D1 (mark AUDIT.md command findings superseded), D2 (cli command list, duplicate `--proxy`, DB path), D3 (README architecture list), D4 (comparison.md nuclei profile scope), D5 (reconcile scanners.md counts to pipeline budgets), D6 (CHANGELOG heading/order tidiness), D7/D8 (action pin + releases.md pin examples), D12 (version help text), D13 (trust roadmap line), D14 (releases.md target-matrix count) | Section 2.4 table, file:line each | S | Low: docs-only; scanners.md numbers must be re-derived from `pipeline_stages.go`, not hand-edited guesses |
 | P1-2 | Make `action-ref-check` also fail/warn on stale action pins (docs ref older than latest tag) | D7; `ci.yml` job proves existence only | S | Low: warning-first to avoid breaking docs PRs during release week |
 | P1-3 | Stamp bench artifacts: ANPU version/commit, fixture digest, host class, `--runs` count in the table footer; refresh committed table with a `--runs 5` median run at next release train | D10; `docs/benchmark.md:38,15-22`; `release-train.yml:74-77` copies without re-running | M | Medium: touching the gated table can fail `bench.yml`; refresh only via reviewed `--refresh-docs` diff per existing policy |
 

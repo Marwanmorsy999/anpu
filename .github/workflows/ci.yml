@@ -118,7 +118,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
-      - name: Fail on unresolvable action refs in docs
+      - name: Fail on unresolvable action refs in docs; warn on stale pins
         run: |
           set -euo pipefail
           refs=$(grep -rhoE 'Marwanmorsy999/anpu/action@[A-Za-z0-9._/-]+' README.md docs action --include='*.md' | sed -E 's/.*action@//' | sort -u)
@@ -129,10 +129,25 @@ jobs:
             echo "::error::no Marwanmorsy999/anpu/action@<ref> references found in docs - the check is not scanning anything"
             exit 1
           fi
+          latest="$(git describe --tags --abbrev=0)"
+          echo "latest tag: $latest"
+          # Stale-pin detection is warning-first for one release cycle:
+          # flip stale_fail to 1 to make stale pins fail after the next
+          # release's docs bump (post-release pin PR) is confirmed, so
+          # main CI does not go red between a tag push and the pin-bump
+          # PR that follows it. Flipping is a one-line change.
+          stale_fail=0
           fail=0
           for ref in $refs; do
             if git rev-parse --verify --quiet "refs/tags/$ref" >/dev/null; then
               echo "OK: tag $ref exists"
+              if [ "$ref" != "$latest" ]; then
+                echo "::warning::docs reference Marwanmorsy999/anpu/action@$ref but latest tag is $latest (stale pin)"
+                echo "stale pin: tag $ref exists but is not the latest tag $latest"
+                if [ "$stale_fail" -eq 1 ]; then
+                  fail=1
+                fi
+              fi
             else
               echo "::error::docs reference Marwanmorsy999/anpu/action@$ref but tag $ref does not exist"
               fail=1

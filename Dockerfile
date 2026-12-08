@@ -1,5 +1,9 @@
 # syntax=docker/dockerfile:1
 
+# Pinned exact nuclei version; bump by updating this one value.
+# Recorded in the io.anpu.nuclei.version image label.
+ARG NUCLEI_VERSION=v3.11.1
+
 # --- build stage: the anpu binary (pure Go, no C toolchain) ---
 # Go 1.27.4+ is required: earlier stdlib releases carry the net/http,
 # net/http/internal/http2, crypto/tls and mime/multipart advisories that
@@ -17,11 +21,13 @@ COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -o /out/anpu ./cmd/anpu
 
 # --- nuclei stage: only built for the anpu:nuclei target ---
+# Version pinned via the global build arg above.
 # `go install` compiles the real nuclei binary so standard/deep profiles get
 # full template coverage in-container. Skipped entirely for the default
 # anpu target (it is not in that target's dependency graph).
 FROM golang:1.27.4-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea AS nuclei
-RUN CGO_ENABLED=0 go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest
+ARG NUCLEI_VERSION
+RUN CGO_ENABLED=0 go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@${NUCLEI_VERSION} && /go/bin/nuclei --version
 
 # --- shared runtime base ---
 # Base image pinned by digest for supply-chain integrity.
@@ -44,6 +50,8 @@ CMD ["--help"]
 # Adds the real nuclei binary so advanced/ultra (standard/deep) profiles run
 # their full template set instead of the embedded fallback.
 FROM runtime AS anpu-nuclei
+ARG NUCLEI_VERSION
+LABEL io.anpu.nuclei.version="${NUCLEI_VERSION}"
 USER root
 COPY --from=nuclei /go/bin/nuclei /usr/local/bin/nuclei
 USER anpu

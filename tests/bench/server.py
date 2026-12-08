@@ -15,11 +15,22 @@ Everything else is a short 404 (including the scanner's own control
 paths). All fixture secrets are fake by construction.
 """
 import io
+import json
 import os
 import sys
+import threading
+import time
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
+
+# Optional access logging (head-to-head harness only): when
+# BENCH_ACCESS_LOG is set to a path, append one JSON line per request
+# {ts, method, path} to that file, flushed per request. Unset (the
+# docker-compose / bench-gate default) means zero behavior change:
+# responses are identical and no file is touched.
+ACCESS_LOG_PATH = os.environ.get("BENCH_ACCESS_LOG") or None
+_ACCESS_LOG_LOCK = threading.Lock()
 
 FAKE_ENV = (
     "# FAKE fixture secrets for ANPU benchmark calibration.\n"
@@ -62,6 +73,30 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, *args):  # keep bench output clean
         pass
+
+    def log_request(self, code="-", size="-"):
+        # Called once per response via send_response()/send_error(), so
+        # this also covers methods with no do_* handler (501s) without
+        # adding handlers or changing any response. log_message is a
+        # no-op above, so stdout stays clean exactly as before.
+        if ACCESS_LOG_PATH:
+            try:
+                # Built inside the try with getattr defaults: for early
+                # parse errors (bad request line/version, >64K line)
+                # self.path/self.command may not exist yet, and logging
+                # must never break the error response being sent.
+                entry = {
+                    "ts": time.time(),
+                    "method": getattr(self, "command", "?"),
+                    "path": getattr(self, "path", "?"),
+                }
+                with _ACCESS_LOG_LOCK:
+                    with open(ACCESS_LOG_PATH, "a", encoding="utf-8") as fh:
+                        fh.write(json.dumps(entry) + "\n")
+                        fh.flush()
+            except Exception:
+                # Access logging must never break fixture responses.
+                pass
 
     def _send(self, code, body: bytes, ctype="text/html; charset=utf-8"):
         self.send_response(code)

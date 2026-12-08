@@ -6,7 +6,9 @@
 # each month (or on demand), this workflow computes the next minor
 # version, snapshots the benchmark table, and opens a release-tracking
 # issue with the full checklist. A maintainer reviews, tags, and closes
-# the loop. Idempotent: re-runs skip when the issue already exists.
+# the loop. Invariant (one open train at a time): re-runs in the same
+# month skip when the issue already exists; opening a new train
+# supersedes (closes) any prior open train issues.
 name: Release train
 
 on:
@@ -55,12 +57,15 @@ jobs:
             echo "Issue already open for $TITLE — nothing to do."
             exit 0
           fi
-          # Close any previous open train issues whose release has shipped.
+          # Close any previous open train issues: shipped ones directly,
+          # unshipped ones as superseded (one open train at a time).
           for n in $(gh issue list --state open --search "Release train in:title" --json number --jq '.[].number'); do
             t="$(gh issue view "$n" --json title --jq '.title')"
-            ver="$(echo "$t" | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' | head -n1)"
+            ver="$(echo "$t" | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true)"
             if [ -n "$ver" ] && gh release view "$ver" >/dev/null 2>&1; then
               gh issue close "$n" -c "Release $ver shipped — closing train issue."
+            else
+              gh issue close "$n" -c "Superseded by the new release train issue '$TITLE' — one open train at a time (release-train dedupe)."
             fi
           done
           BASE="$(git describe --tags --abbrev=0 2>/dev/null || echo '')"

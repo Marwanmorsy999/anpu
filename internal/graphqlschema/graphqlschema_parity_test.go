@@ -14,11 +14,21 @@ import (
 )
 
 // TestGraphQLSchemaBudgetParity drives the introspection POST against a
-// discovered GraphQL endpoint and asserts every hit is charged.
+// discovered GraphQL endpoint and asserts every hit is charged. The
+// discovered endpoint (/api/graphql) is deliberately distinct from the
+// scanner's /graphql fallback, and the fixture only answers
+// introspection at the discovered path — so a discovery regression
+// cannot silently pass via the fallback, and the finding's URL (the
+// exact URL that was POSTed) must name the discovered endpoint.
 func TestGraphQLSchemaBudgetParity(t *testing.T) {
 	var hits int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt64(&hits, 1)
+		if r.URL.Path != "/api/graphql" {
+			w.WriteHeader(404)
+			_, _ = w.Write([]byte("not found"))
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"data":{"__schema":{"queryType":{"name":"Query"},"types":[{"name":"User"},{"name":"Post"}]}}}`))
 	}))
@@ -34,7 +44,7 @@ func TestGraphQLSchemaBudgetParity(t *testing.T) {
 		StageLabel: "GraphQLSchema",
 		Config:     models.ScanConfig{Target: srv.URL, Profile: models.ProfileAdvanced},
 		Endpoints: []models.Endpoint{
-			{URL: srv.URL + "/graphql", Category: models.EndpointAPI},
+			{URL: srv.URL + "/api/graphql", Category: models.EndpointAPI},
 		},
 	}
 	s := New(client)
@@ -44,6 +54,9 @@ func TestGraphQLSchemaBudgetParity(t *testing.T) {
 	}
 	if len(res.Findings) == 0 {
 		t.Fatalf("expected an introspection finding, got none")
+	}
+	if res.Findings[0].URL != srv.URL+"/api/graphql" {
+		t.Fatalf("expected finding URL to be the discovered endpoint %s, got %s (fallback /graphql must not satisfy this test)", srv.URL+"/api/graphql", res.Findings[0].URL)
 	}
 	if int64(ledger.Count("GraphQLSchema")) != hits {
 		t.Fatalf("budget parity: hits=%d ledger=%d", hits, ledger.Count("GraphQLSchema"))

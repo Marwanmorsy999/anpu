@@ -16,14 +16,22 @@ import (
 // TestH2SmuggleBudgetParity drives the adversarial-gated CL.TE pair
 // against an HTTP/2-enabled TLS fixture and asserts every hit is
 // charged. Timing outcomes are not asserted (no differential is
-// injected); only request counts are compared.
+// injected) and no desync finding is asserted; only request counts
+// are compared.
 //
 // The stage gates on an ALPN handshake reporting "h2" for a non-IP
 // https host, which a loopback fixture hostname cannot satisfy via a
 // real handshake (the fixture is only reachable as 127.0.0.1). The
 // scanner exposes alpnProtocols as a test-overridable seam for exactly
-// this, so it is stubbed to report h2; the server itself is genuinely
-// HTTP/2-enabled (EnableHTTP2 + StartTLS) and receives all probes.
+// this, so it is stubbed to report h2.
+//
+// The server is HTTP/2-enabled (EnableHTTP2 + StartTLS), but through
+// the shared anpuhttp client the negotiated protocol is expected to
+// be HTTP/1.1: the client's transport sets a custom TLSClientConfig
+// and DialContext without ForceAttemptHTTP2, which disables automatic
+// HTTP/2 negotiation. Parity counting is unaffected — ChargeBudget
+// runs before each probe regardless of the negotiated protocol, and
+// the server receives all probes either way.
 func TestH2SmuggleBudgetParity(t *testing.T) {
 	var hits int64
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -61,8 +61,16 @@ func TestOriginIPBudgetParity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if len(res.Findings) == 0 {
-		t.Fatalf("expected a direct-IP exposure finding, got none")
+	// Pin the direct-IP branch: the signals-only finding
+	// (originip-signals, 0 requests) must not satisfy this test.
+	foundDirect := false
+	for _, f := range res.Findings {
+		if f.ID == "originip-direct-exposure" {
+			foundDirect = true
+		}
+	}
+	if !foundDirect {
+		t.Fatalf("expected finding ID originip-direct-exposure, got findings %v", res.Findings)
 	}
 	if int64(ledger.Count("OriginIP")) != hits {
 		t.Fatalf("budget parity: hits=%d ledger=%d", hits, ledger.Count("OriginIP"))

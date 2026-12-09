@@ -247,35 +247,22 @@ The fixture is a deliberately vulnerable local app; see
 
 ```text
 cmd/anpu/              CLI entry point (24 commands: scan, safe, advanced, ultra, search, history, show, diff, verify, watch, tools, query, import, feeds, wordlists, drift, bench, serve, plugin, version, doctor, update, completion, help)
-
-internal/
-  scanner/              scanner interface, target validation, pipeline orchestrator
-  diff/                 historical scan comparison and attack-surface change detection
-  recon/                DNS, robots.txt, sitemap.xml, redirects
-  http/                 shared HTTP client and SSRF/redirect guards
-  technology/           technology fingerprinting
-  tls/                  passive TLS analysis
-  headers/              security headers + cookie analysis
-  endpoints/            endpoint discovery/normalization
-  subdomains/           subdomain enumeration
-  portscan/             TCP connect port scanning
-  dirs/                 sensitive-path discovery and soft-404 filtering
-  secrets/              token/key pattern detection
-  cors/                 CORS auditing
-  methods/              HTTP method auditing
-  findings/             deduplication engine
-  scoring/              transparent risk scoring
-  storage/              SQLite persistence for scan history
-  integrations/         Nuclei + ZAP (Docker/binary with embedded fallback) integrations
-  reporting/            JSON / SARIF / HTML report generation and terminal UI
-  config/               YAML config loading and CLI-flag resolution
-
-pkg/models/             shared scanner-agnostic data model
-
-docs/                   CLI, configuration, scanner, development, release, scoring, and CI/CD documentation
 ```
 
-**Design principle:** `internal/scanner` defines the scanner boundary and pipeline orchestration. Concrete analyzer packages are wired together in `cmd/anpu/pipeline_stages.go`; the orchestrator works with scanner interfaces rather than hard-coding analyzer internals.
+The scan pipeline has 110 packages under `internal/`: 89 stage packages wired in `cmd/anpu/pipeline_stages.go` (99 literal stages, plus appended wrapper stages) and 21 support packages. Stages run phase by phase — Foundation → Discovery → Targeted → Active — so every stage's inputs exist before its consumers run:
+
+- **Passive recon & intel + HTTP/TLS & header posture** — the `safe`-profile foundation: DNS/IP/registry/BGP/certificate/archive/email-auth intel, favicon/DoH/bucket probes, plus headers/cookies, TLS, technology fingerprinting, SRI, and passive header/JWT/H2 checks.
+- **Discovery & enumeration** — endpoint crawling and parameter classification, subdomain/zone enumeration and takeover checks, sensitive-path (`dirs`), vhost, and port discovery; these stages populate the attack surface the targeted stages consume.
+- **API, auth & browser surface** — schema discovery (OpenAPI/GraphQL), AuthZ comparison and IDOR/BOLA, OAuth/SAML/SOAP surface, GraphQL fingerprinting/introspection, CORS/methods/CSRF, and WebSocket/postMessage/service-worker checks.
+- **Exposure & misconfiguration probes** — bounded read-only probes: backup files, exposed `.git`/config, Actuator/debug surfaces, favicon sweep, WAF detection, and CVE version signatures.
+- **Active injection & differentials** — the `active` engine (run last among built-ins) plus SSTI/NoSQL/LFI/redirect packs, cache-deception and forbidden-bypass matrices, and smuggling/timing oracles; each differential is baseline-subtracted and capped unless corroborated.
+- **Secrets, dependencies & local code** — token/secret pattern packs over fetched assets and JS, dependency advisories (OSV), and `codesecrets`, whose local-code findings render as an unscored appendix and never move the grade.
+- **External integrations** — `internal/integrations` runs the named Httpx/Katana/Subfinder/DNSx/Naabu/Dalfox/Nuclei/ZAP/MobSF stages and appends the Wave-2 wrapper stages for its 84 registered tools (free binaries when installed, embedded native fallbacks otherwise, warn-and-skip when absent); all results normalize into the same finding model and deduplicate.
+- **Support layers (21 packages, never stages)** — `internal/scanner` (scanner interface, orchestrator, phases, shared budget ledger), `internal/http` (shared client, SSRF/redirect guards, per-tool request-budget ledger, rate limiting, proxy/ghost transport), `internal/scope` (allowlist hard stop), `internal/fpmatch`/`adaptive`/`route` (false-positive matching, surface gating, endpoint sampling), `internal/findings` + `scoring` + `reporting` (deduplication, transparent scoring where only grade-confirmed findings drive the numerator, HTML/JSON/SARIF/CSV/Markdown/JUnit exports), plus `storage`/`config` and the `bench`/`importx`/`diff`/`drift`/`feeds`/`notify`/`schedule`/`auth`/`crawler` workflow backends.
+
+**Profile gating:** `safe` (default) runs only the passive foundation set above. `advanced` (`standard` alias) adds the targeted probes, active differentials, secrets/deps, and most integrations. `ultra` (`deep` alias) adds `portscan`, ZAP, Naabu, and the ultra-only wrappers. Hazardous probes additionally require `--adversarial --confirm-authorized` on authorized targets. Per-package category, profiles, default on/off, evidence tier (confirmed vs capped), wiring, and stage budget for all 110 packages: see the **[module matrix](docs/modules.md)**.
+
+**Design principle:** `internal/scanner` defines the scanner boundary and pipeline orchestration. Concrete analyzer packages are wired together in `cmd/anpu/pipeline_stages.go` (toggles in `cmd/anpu/modules.go` and `pkg/models`); the orchestrator works with scanner interfaces rather than hard-coding analyzer internals.
 
 ## 6. Scan profiles
 

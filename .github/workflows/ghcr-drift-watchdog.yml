@@ -2,9 +2,9 @@
 #
 # WHAT IT DOES
 #   Daily (and on demand) resolves this repo's public GHCR tags anonymously and
-#   compares each against the baseline recorded below. On a confirmed digest
-#   mismatch or a missing pinned tag it opens (or comments on) an issue titled
-#   "GHCR digest drift detected on <date>".
+#   compares each against the baseline in .github/ghcr-baseline.txt. On a
+#   confirmed digest mismatch or a missing pinned tag it opens (or comments on)
+#   an issue titled "GHCR digest drift detected on <date>".
 #
 # WHAT IT DELIBERATELY DOES NOT DO
 #   A registry/network failure ("cannot verify") is not drift: the run goes red
@@ -15,9 +15,15 @@
 #   Update .github/ghcr-baseline.txt with the authoritative digests printed by
 #   that release run's "Report GHCR image digests" step summary (also recorded
 #   in docs/releases.md), then dispatch once and expect four "ok" rows.
+#   The drift-check logic itself lives in scripts/check-ghcr-drift.sh (fetched
+#   and run by step 1 below, at GITHUB_SHA); edit it there, not in this
+#   workflow. The same script is run on PRs by ghcr-baseline-check.yml.
 #
 # DEPLOY
-#   1. Save as .github/workflows/ghcr-drift-watchdog.yml on the default branch.
+#   1. Save as .github/workflows/ghcr-drift-watchdog.yml on the default branch,
+#      together with scripts/check-ghcr-drift.sh (step 1 fetches both the
+#      baseline and the script from raw.githubusercontent.com at GITHUB_SHA;
+#      there is deliberately no checkout in this workflow).
 #   2. Actions -> "ghcr digest drift watchdog" -> Run workflow. The first run
 #      should print four "ok" rows and open nothing.
 #
@@ -46,85 +52,17 @@ jobs:
         run: |
           set -euo pipefail
           repo="${GH_REPO,,}"
-
-          # ---- BASELINE (committed data file; update once per release) ----
           baseline_url="https://raw.githubusercontent.com/${repo}/${GITHUB_SHA}/.github/ghcr-baseline.txt"
           if ! curl -fsSL "${baseline_url}" -o baseline.raw; then
             echo "::error::pre-report failure: could not fetch .github/ghcr-baseline.txt; no manifest report produced."
             exit 2
           fi
-          grep -Ev '^(#|$)' baseline.raw > baseline.tsv
-          if [ ! -s baseline.tsv ]; then
-            echo "::error::pre-report failure: .github/ghcr-baseline.txt has no baseline entries; no manifest report produced."
+          script_url="https://raw.githubusercontent.com/${repo}/${GITHUB_SHA}/scripts/check-ghcr-drift.sh"
+          if ! curl -fsSL "${script_url}" -o check-ghcr-drift.sh; then
+            echo "::error::pre-report failure: could not fetch scripts/check-ghcr-drift.sh; no manifest report produced."
             exit 2
           fi
-          # ---------------------------------------------------------------
-
-          if ! token="$(curl -fsSL "https://ghcr.io/token?scope=repository:${repo}:pull" | jq -r '.token')"; then
-            echo "::error::pre-report failure: could not obtain an anonymous GHCR token; no manifest report produced."
-            exit 2
-          fi
-
-          # Prints "<http-status> <index-digest>". Never treats an HTTP error as
-          # a successful resolution: 404 means the pinned tag is missing,
-          # anything else non-200 means the registry could not be verified.
-          resolve() {
-            local out status digest
-            out="$(curl -sSI \
-              -H "Authorization: Bearer ${token}" \
-              -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json" \
-              "https://ghcr.io/v2/${repo}/manifests/$1")" || return 1
-            status="$(printf '%s\n' "${out}" | head -n 1 | tr -d '\r' | awk '{print $2}')"
-            digest="$(printf '%s\n' "${out}" | tr -d '\r' | awk -F': ' 'tolower($1)=="docker-content-digest" {print $2}')"
-            printf '%s %s\n' "${status:-0}" "${digest}"
-          }
-
-          drift=0
-          unverifiable=0
-          {
-            echo "## GHCR digest drift"
-            echo ""
-            echo "Resolved at $(date -u '+%Y-%m-%dT%H:%M:%SZ') against the baseline recorded in \`.github/ghcr-baseline.txt\`."
-            echo ""
-            echo "| Tag | Expected (baseline) | Resolved | Verdict |"
-            echo "|---|---|---|---|"
-          } > drift.md
-
-          while read -r tag expected; do
-            actual=""
-            verdict=""
-            if ! resolved="$(resolve "${tag}")"; then
-              verdict="UNVERIFIABLE (registry unreachable)"
-              unverifiable=1
-            else
-              status="${resolved%% *}"
-              actual="${resolved#* }"
-              if [ "${status}" = "404" ]; then
-                verdict="MISSING (tag not found)"
-                drift=1
-              elif [ "${status}" != "200" ] || [ -z "${actual}" ]; then
-                verdict="UNVERIFIABLE (HTTP ${status})"
-                unverifiable=1
-              elif [ "${actual}" != "${expected}" ]; then
-                verdict="DRIFT"
-                drift=1
-              else
-                verdict="ok"
-              fi
-            fi
-            echo "| \`${tag}\` | \`${expected}\` | \`${actual:-unresolvable}\` | ${verdict} |" >> drift.md
-          done < baseline.tsv
-
-          cat drift.md >> "${GITHUB_STEP_SUMMARY}"
-
-          if [ "${unverifiable}" -ne 0 ]; then
-            echo "::error::pre-report failure: at least one tag could not be verified (registry/network), which is not drift; no issue will be opened."
-            exit 2
-          fi
-          if [ "${drift}" -ne 0 ]; then
-            : > drift-detected
-            exit 1
-          fi
+          bash check-ghcr-drift.sh baseline.raw
 
       - name: Open or update the drift issue
         if: failure()

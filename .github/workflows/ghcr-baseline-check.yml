@@ -1,0 +1,44 @@
+# GHCR baseline check
+#
+# WHAT IT DOES
+#   On PRs touching the GHCR baseline, the shared drift-check script, or either
+#   workflow that uses them, resolves this repo's public GHCR tags anonymously
+#   and compares each against .github/ghcr-baseline.txt, so a bad baseline edit
+#   is caught in the PR instead of by the daily watchdog. The check logic is
+#   shared with the watchdog: scripts/check-ghcr-drift.sh.
+#
+# Exit codes propagate from the script (1 drift/missing, 2 cannot-verify both
+# fail this check — that visibility in the PR is intended).
+#
+# WARNING: this workflow must NEVER be added to branch-protection required
+# contexts. A registry/network hiccup (exit 2, cannot-verify) must not be able
+# to block merges; it is a PR signal only, and the daily watchdog remains the
+# authority on opening drift issues.
+name: GHCR baseline check
+
+on:
+  pull_request:
+    paths:
+      - ".github/ghcr-baseline.txt"
+      - "scripts/check-ghcr-drift.sh"
+      - ".github/workflows/ghcr-drift-watchdog.yml"
+      - ".github/workflows/ghcr-baseline-check.yml"
+  workflow_dispatch: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Resolve public tags anonymously and compare with baseline
+        run: |
+          set -euo pipefail
+          bash scripts/check-ghcr-drift.sh .github/ghcr-baseline.txt

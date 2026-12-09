@@ -33,8 +33,8 @@ repo="${GH_REPO,,}"
 
 # ---- BASELINE (committed data file; update once per release) ----
 baseline_file="${1:-.github/ghcr-baseline.txt}"
-if [ ! -f "${baseline_file}" ]; then
-  echo "::error::pre-report failure: baseline file not found: ${baseline_file}; no manifest report produced."
+if [ ! -r "${baseline_file}" ]; then
+  echo "::error::pre-report failure: baseline file not found or unreadable: ${baseline_file}; no manifest report produced."
   exit 2
 fi
 grep -Ev '^(#|$)' "${baseline_file}" > baseline.tsv || true

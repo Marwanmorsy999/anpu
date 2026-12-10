@@ -40,7 +40,7 @@ ANPU combines built-in analyzers with an optional Nuclei integration. The scanne
 | Katana | External crawl (JS-heavy routes the built-in crawler misses) | Advanced/Ultra when available | Active | Katana binary |
 | Httpx | External probe corroborating technology fingerprinting | Advanced/Ultra when available | Bounded GETs | httpx binary |
 | Subfinder | Passive subdomain enumeration feeding Takeover | Advanced/Ultra when available | Passive | subfinder binary |
-| Dalfox | XSS confirmation on discovered parameterized URLs; embedded param mining when none exist | Advanced/Ultra when available | Active | dalfox binary |
+| Dalfox | XSS confirmation on discovered parameterized URLs; embedded fallback corroborates per HTML/JS/URL context (baseline + encoded/inert control + second independent signal) and mines params when none exist | Advanced/Ultra | Active | dalfox binary (optional; embedded fallback otherwise) |
 | Params | Query-parameter classification (sqli/xss/ssrf/idor/redirect/lfi/rce/ssti) | All | Passive | No |
 | ZAP | Full scan via Docker/zap.sh when present; embedded passive checks (clickjacking, robots, mixed content, error pages) otherwise | Ultra when available | Active | Docker or ZAP (optional) |
 | ArchiveURLs | Live-page URL + param corpus (homepage/robots/JS) | All | ≤3 GETs | No |
@@ -238,7 +238,9 @@ ZAP runs full (`zap-full-scan.py`) or baseline scans via Docker or a local `zap.
 
 ## XSS confirmation (Dalfox)
 
-Dalfox confirms XSS on discovered parameterized URLs. When pages carry no query strings, the embedded fallback mines common parameter names with distinct canaries (one spray request per page) and confirms only reflected ones with an inert payload — no external binary required.
+Dalfox confirms XSS on discovered parameterized URLs. When pages carry no query strings, the embedded fallback mines common parameter names with distinct canaries (one spray request per page) and corroborates only reflected ones — no external binary required.
+
+The embedded fallback emits a **CONFIRMED** finding (High/High, no needs-review bundle — the `confirmedForGrade` tier) only under the corroboration contract in `internal/integrations/dalfox_xss.go`: (a) a benign baseline marker reflects and its context is classified, (b) at least two distinct context-appropriate payloads reflect unencoded in the expected context, and (c) an encoded/inert control request does not reflect any probe payload raw. Anything weaker (single reflected payload, failed/missing control, unclassifiable context) stays a Medium/Medium **candidate**, exactly as before this sharpening. Payload families are selected by the classified baseline context — HTML body, HTML attribute (double/single/unquoted breakout), JS string (script block or event-handler string, per quote), raw script, event-handler code, and URL attribute (`href`/`src`/`action`/`formaction`) — never one generic payload sprayed everywhere. Each family also sends encoding variants: case/whitespace variants, a double-encoded probe (hits only on a double-decoding sink), and the encoded control (HTML-entity encoded primary; an inert `https://example.invalid/…` URL for URL contexts). All requests are transport URL-encoded and charged to the Dalfox stage ledger (budget 180; see `docs/budget-coverage.md`). The dependency-free context classifier scans up to 400 bytes before the first marker occurrence; it does not parse the DOM, so SVG/MathML content, JS regex literals, and template-literal nesting can misclassify — misclassification degrades to candidate tier, never to a fabricated confirmation.
 
 ## GraphQL abuse suite
 
@@ -264,6 +266,7 @@ Severity/confidence below are what the engine emits today, verified against the 
 |---|---|---|
 | `sqli-boolean-differential` | TRUE≈baseline + FALSE diverges + 200×3 same CT + random control → **High/High** | **Medium/Medium** + `single-technique` review |
 | `xss-reflected` | Tag reflected unescaped, baseline + control clean, executable context → **High/Medium**; ultra second tag family → **High/High** | **Medium/Medium** + review (comment/script context, missing control) |
+| `dalfox` (embedded fallback) | Baseline marker reflected in a classified context (body/attribute/JS-string/URL) + ≥2 distinct context payloads reflected unencoded in that context + encoded/inert control clean → **High/High** (grade-driving) | Single reflected payload, failed/missing control, or unclassifiable context → **Medium/Medium** candidate (no grade drive) |
 | `cmd-injection-indicator` | Canary marker differential + echo-guard → **High/Low** | **Medium/Low** + review (bare error strings); ultra second family clears review at Medium/Medium; never Critical |
 | `blind-timing` | Double 5s sleep → **Medium/Medium** + `timing-differential` review | — ; ultra 2s/5s delay scaling → **High/High** |
 | `http-smuggling` | — (length differentials cannot confirm a desync) | **Medium/Low** + `single-technique` review; no ultra upgrade by design |

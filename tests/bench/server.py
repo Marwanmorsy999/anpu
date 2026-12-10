@@ -6,10 +6,23 @@ measurement. stdlib only, no dependencies.
 
 Signals planted (see ground-truth.yml for the machine-readable list):
   /search?q=      reflected input, unescaped, in element content
+  /xss-attr?q=    reflected input, unescaped, in a double-quoted
+                  HTML attribute value (<input value="...">)
+  /xss-js?q=      reflected input, unescaped, in a double-quoted
+                  JavaScript string in a <script> block
+  /xss-url?q=     reflected input, unescaped, in an href attribute
   /go?url=        302 redirect to the supplied absolute URL
   /.env            fake secrets with KEY= assignments
   /backup.zip     generated-in-memory ZIP archive
   /               no security headers + links exposing the vectors above
+
+The reflected-XSS variants behave like a plausible vulnerable app:
+the query value is URL-decoded exactly once (parse_qs) and then
+reflected raw in its context. They do NOT HTML-entity-decode input,
+so the scanner's encoded control (e.g. value "...&quot;&gt;...")
+reflects as inert entity text and cannot produce the raw payload,
+while a double-encoded value reflects as literal %XX text. Both
+controls therefore control on this fixture without special-casing.
 
 Everything else is a short 404 (including the scanner's own control
 paths). All fixture secrets are fake by construction.
@@ -59,6 +72,9 @@ INDEX = """<!doctype html>
 <p>Deliberately vulnerable local target for ground-truth measurement.</p>
 <ul>
 <li><a href="/search?q=anpu">search</a></li>
+<li><a href="/xss-attr?q=anpu">attr reflection</a></li>
+<li><a href="/xss-js?q=anpu">js-string reflection</a></li>
+<li><a href="/xss-url?q=anpu">url reflection</a></li>
 <li><a href="/go?url=https://example.com/">redirect</a></li>
 <li><a href="/backup.zip">backup</a></li>
 </ul>
@@ -117,6 +133,30 @@ class Handler(BaseHTTPRequestHandler):
             # Deliberate reflection, unescaped, in element content.
             body = ("<!doctype html><html><head><title>search</title></head>"
                     f"<body><p>You searched for: {q}</p></body></html>")
+            self._send(200, body.encode())
+        elif path == "/xss-attr":
+            q = qs.get("q", [""])[0]
+            # Deliberate reflection, unescaped, in a double-quoted
+            # attribute value: a `"` in q breaks out of the attribute.
+            body = ("<!doctype html><html><head><title>attr</title></head>"
+                    f'<body><form action="/xss-attr" method="get">'
+                    f'<input name="q" value="{q}">'
+                    f'<input type="submit"></form></body></html>')
+            self._send(200, body.encode())
+        elif path == "/xss-js":
+            q = qs.get("q", [""])[0]
+            # Deliberate reflection, unescaped, in a double-quoted JS
+            # string inside a script block: `"` or </script> in q
+            # breaks out of the string / block.
+            body = ("<!doctype html><html><head><title>js</title></head>"
+                    f'<body><script>var q = "{q}";</script></body></html>')
+            self._send(200, body.encode())
+        elif path == "/xss-url":
+            q = qs.get("q", [""])[0]
+            # Deliberate reflection, unescaped, in an href attribute:
+            # javascript:/data: schemes in q become the link target.
+            body = ("<!doctype html><html><head><title>url</title></head>"
+                    f'<body><a href="{q}">link</a></body></html>')
             self._send(200, body.encode())
         elif path == "/go":
             dest = qs.get("url", [""])[0]

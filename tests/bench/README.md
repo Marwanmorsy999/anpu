@@ -42,6 +42,9 @@ loopback bind inside the container would refuse them.)
 | `/.env` (fake `KEY=` secrets) | `exposed-env` | exposedconfig (`advanced`) |
 | `/backup.zip` (generated ZIP) | `backup-zip` | backup scanner (`advanced`) |
 | `/search?q=` (raw reflection) | `reflected-xss` | dalfox / active XSS (`advanced`) |
+| `/xss-attr?q=` (attribute reflection) | `reflected-xss-attr` | dalfox embedded corroborated XSS (`advanced`) |
+| `/xss-js?q=` (JS-string reflection) | `reflected-xss-js` | dalfox embedded corroborated XSS (`advanced`) |
+| `/xss-url?q=` (href reflection) | `reflected-xss-url` | dalfox embedded corroborated XSS (`advanced`) |
 | `/go?url=` (302 to absolute URL) | `open-redirect` | redirectpack / active redirect (`advanced`) |
 
 The homepage links every vector and carries a GET search form plus a

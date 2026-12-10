@@ -115,7 +115,7 @@ func buildPipeline(client *anpuhttp.Client, modules models.ModuleConfig, authzCt
 	katana := integrations.NewKatanaScanner()
 	httpx := integrations.NewHttpxScanner()
 	subfinder := integrations.NewSubfinderScanner()
-	dalfox := integrations.NewDalfoxScanner()
+	dalfox := integrations.NewDalfoxScannerWithClient(client)
 	naabu := integrations.NewNaabuScanner()
 	dnsx := integrations.NewDNSxScanner()
 
@@ -277,7 +277,15 @@ func buildPipeline(client *anpuhttp.Client, modules models.ModuleConfig, authzCt
 			// the complete endpoint list and technology fingerprints.
 			{Label: "Active", Enabled: modules.Active, Scanner: active.New(client), SkipReason: "safe profile is passive — use --profile advanced"},
 			// Dalfox confirms XSS on discovered parameterized URLs.
-			{Label: "Dalfox", Enabled: modules.Dalfox, Scanner: dalfox, SkipReason: "safe profile is passive — use --profile advanced"},
+			// Budget 180 = embedded corroboration worst case on
+			// advanced: 10 targets (dalfoxMaxTargets) x 3 params
+			// (dalfoxMaxParamsPerTarget) x 6 requests per param
+			// (baseline + primary/second/variant/double-encoded probes
+			// + encoded control). Mined-param path is bounded lower
+			// (<=96). External-binary dalfox requests are issued by the
+			// binary itself and are not ledger-counted. There was no
+			// prior Stage.Budget for this stage (surface-scaling).
+			{Label: "Dalfox", Budget: 180, Enabled: modules.Dalfox, Scanner: dalfox, SkipReason: "safe profile is passive — use --profile advanced"},
 			{Label: "Nuclei", Enabled: modules.Nuclei, Scanner: nuclei, SkipReason: "safe profile is passive — use --profile advanced"},
 			{Label: "ZAP", Enabled: modules.ZAP, Scanner: zap, SkipReason: "ultra profile only (--profile ultra)"},
 			// MobSF static analysis (mobile scope): runs only with ANPU_APK

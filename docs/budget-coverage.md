@@ -47,5 +47,8 @@ Generated offline; generator script not committed.
 | `Swscope` (swscope) | 6 | yes |
 | `Timeoracle` (timeoracle) | 11 | yes |
 | `Jwtconfirm` (jwtconfirm) | 7 | yes |
+| `Dalfox` (dalfox, embedded fallback) | 180 | yes |
 
-**Summary:** 41/41 stages have fixture-level parity tests.
+**Summary:** 42/42 stages have fixture-level parity tests.
+
+Dalfox note (2026-12-10): the stage previously declared no `Stage.Budget` (surface-scaling, like Active). The cap is now the embedded corroboration worst case on advanced — 10 targets (`dalfoxMaxTargets`) × 3 params/target (`dalfoxMaxParamsPerTarget`) × 6 requests/param (baseline + primary/second/variant/double-encoded probes + encoded control) = 180. The mined-param path is bounded lower (6 spray + 6 pages × 3 params × 5 probes ≤ 96). External-binary dalfox requests are issued by the binary itself and are not ledger-counted; only embedded-fallback client requests are charged.

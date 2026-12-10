@@ -500,3 +500,144 @@ design (verdict `ok` in all 5 runs).
   HIT counts) and hides dead rules, for ANPU and nuclei alike.
 - Unmatched/unmapped findings are counted, never auto-labelled
   false positives.
+
+## Reflected-XSS sharpening (2026-12-10)
+
+This section reports the reflected-XSS sharpening (P2 #1 from the
+detection head-to-head above): the embedded dalfox fallback no
+longer emits only Medium/Medium reflection *candidates* — it can
+emit a corroborated CONFIRMED finding. Only reflected XSS changed;
+open-redirect (P2 #2) was deliberately not touched in this work.
+All runs below were measured in this run against the
+`tests/bench` fixture extended from 5 to 8 signals (the sections
+above measured the earlier 5-signal fixture), on loopback only,
+with a temp-built binary (`GOTOOLCHAIN=go1.27.4`) in an isolated
+empty `GOPATH`/`GOBIN`/`ANPU_HOME` environment (no dalfox binary
+installed or reachable, so the embedded fallback was the execution
+under test). Raw artifacts were kept in a temporary directory
+outside the repository; the fixture was terminated after each
+phase and port 8901 verified free.
+
+### What changed
+
+- **Corroboration contract** (`internal/integrations/dalfox_xss.go`):
+  a CONFIRMED finding (High/High, no needs-review bundle — the
+  scoring tier that drives the grade) requires, for one parameter:
+  (a) a benign baseline marker that reflects verbatim, with its
+  reflection context classified; (b) an encoded/inert control
+  request (HTML-entity encoded primary payload; an inert
+  `https://example.invalid/…` URL for URL contexts) whose response
+  contains no probe payload raw; and (c) at least two *distinct*
+  context payloads reflected unencoded in the expected context.
+  A single reflected payload, a failed/missing control, or an
+  unclassifiable context stays a Medium/Medium candidate, exactly
+  as before.
+- **Context-aware payload families**, selected by the classified
+  baseline context (dependency-free classifier scanning up to 400
+  bytes before the marker; limits below): HTML body, HTML
+  attribute (double/single/unquoted breakout), JS string
+  (script block and event-handler strings, per quote), raw
+  script, event-handler code, and URL attribute
+  (`href`/`src`/`action`/`formaction`). Each family sends
+  breakout payloads appropriate to its context — not one generic
+  payload sprayed everywhere.
+- **Encoding variants** per family: case/whitespace variants
+  (e.g. `<SVG/onload = …>`, tab-in-tag, scheme case), a
+  double-encoded probe (renders raw only on a double-decoding
+  sink), and the encoded control. All are real requests through
+  the guarded client (transport URL-encoding is decoded once by
+  the fixture's `parse_qs`, as on a real app), each charged to
+  the ledger exactly once.
+- **Budget**: the Dalfox stage previously declared no
+  `Stage.Budget`. It now declares 180 = advanced worst case
+  (10 targets × 3 params/target × 6 requests/param: baseline +
+  primary/second/variant/double-encoded probes + control); the
+  mined-param path is bounded lower (≤96). Profile gating is
+  unchanged: Dalfox runs only on advanced/ultra (safe stays
+  passive; new families produce no safe requests or findings).
+
+### New fixture signals and 5-run results
+
+Three new planted variants in `tests/bench/server.py` — raw
+reflection in a double-quoted attribute (`/xss-attr`), in a
+double-quoted JS string in a `<script>` block (`/xss-js`), and
+in an `href` attribute (`/xss-url`) — plus matching
+`ground-truth.yml` signals `reflected-xss-attr`,
+`reflected-xss-js`, and `reflected-xss-url`. Their matching rule
+requires a title containing "Reflected XSS confirmed", so they
+measure the embedded corroborated path specifically, not any
+XSS-titled finding from another engine (and, by stage design,
+they miss when an external dalfox binary is installed and the
+embedded path does not run). The pre-existing `reflected-xss`
+signal (`/search`, broad title rule) is unchanged.
+
+Advanced profile, 5 runs in one bench invocation — this is the
+**claim-grade tier for the new signals** (only this 5-run
+advanced tier is claim-grade here; the single safe run below is
+indicative only):
+
+| Signal | Advanced verdict | Hits |
+| --- | --- | --- |
+| `reflected-xss-attr` (new) | HIT / ok | 5/5 |
+| `reflected-xss-js` (new) | HIT / ok | 5/5 |
+| `reflected-xss-url` (new) | HIT / ok | 5/5 |
+| `reflected-xss` (pre-existing) | HIT / ok | 5/5 |
+
+Regression on the original five signals in the same 5 runs:
+`weak-headers`, `exposed-env`, `backup-zip`, `reflected-xss`,
+and `open-redirect` all HIT in 5/5 runs (verdict `ok`); findings
+were stable at 43 per run and durations were 198.6–210.9 s.
+Matched XSS titles in every run were the corroborated form, e.g.
+"Reflected XSS confirmed at
+http://127.0.0.1:8901/xss-js?q=anpu (embedded dalfox)" (the
+pre-existing `/search` signal also now matches its confirmed
+form).
+
+Safe profile, 1 run (indicative only, never claim-grade):
+`weak-headers` HIT; `exposed-env`, `backup-zip`,
+`reflected-xss`, `reflected-xss-attr`, `reflected-xss-js`,
+`reflected-xss-url`, and `open-redirect` all MISS with verdict
+`ok` (miss-expected — the stage does not run on safe). 12
+findings in that run. No new safe-profile requests or findings
+for the new signals.
+
+### Request deltas
+
+Fixture access-log delta for the 5 advanced runs: 8,020 requests
+over 5 runs = 1,604 per run (readiness probes excluded by
+snapshot, as before). The Detection section above measured 901
+requests for its single advanced run on the earlier 5-signal
+fixture; the increase is not like-for-like — the three new
+endpoints attract probes from other stages, and within the
+dalfox embedded path a reflecting parameter now costs up to
+6 requests instead of the previous 1 (per-target payload spray),
+bounded by the new 180 stage cap above. No per-stage request
+split is claimed beyond the unit-level parity accounting
+(`httptest hits == Ledger.Count("Dalfox")`, 6 charged requests
+for a reflecting parameter).
+
+### Limits
+
+- Loopback stdlib fixture: payloads are proven by reflection in
+  context, not by browser execution; there is no TLS, WAF, auth,
+  or rate-limiting. Detection here does not generalize beyond
+  these signals.
+- Classifier limits: first marker occurrence only, 400-byte
+  lookback, no DOM parsing — SVG/MathML content, JS regex
+  literals, template-literal nesting, and quotes inside JS
+  comments can misclassify. Misclassification degrades to
+  candidate tier or a missed family, never to a fabricated
+  confirmation (confirmation still needs two payloads in the
+  classified context plus a clean control).
+- The entity-encoded control is a byte-level neutralization
+  check. In attribute contexts browsers entity-decode attribute
+  values before executing event-handler code, so for that
+  sub-context the control is necessary but not sufficient on
+  its own; the baseline + second-signal requirements still
+  apply. The fixture's JS endpoint is a `<script>` string
+  (raw-text context, where entities are inert), so the
+  measured JS signal is unaffected by this nuance.
+- Tier honesty: only the 5-run advanced results above are
+  claim-grade for the new signals. The safe check was a single
+  run (indicative), and no ultra run was measured for this
+  section.

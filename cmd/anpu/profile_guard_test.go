@@ -3,6 +3,8 @@ package main
 import (
 	"testing"
 
+	"github.com/Marwanmorsy999/anpu/internal/api"
+	anpuhttp "github.com/Marwanmorsy999/anpu/internal/http"
 	"github.com/Marwanmorsy999/anpu/internal/scanner"
 	"github.com/Marwanmorsy999/anpu/pkg/models"
 )
@@ -22,6 +24,50 @@ func TestProfileDefaultsAndGuards(t *testing.T) {
 	}
 	if scanner.AllowLocalNetwork {
 		t.Fatal("local-network guard must be off by default")
+	}
+}
+
+// TestDalfoxProfileGating pins the reflected-XSS stage assignment:
+// the dalfox embedded corroboration families run only where the stage
+// already ran (advanced/ultra). Safe produces no dalfox requests or
+// findings because the stage is disabled, and the stage declares the
+// embedded worst-case budget (10 targets x 3 params x 6 requests).
+func TestDalfoxProfileGating(t *testing.T) {
+	if models.DefaultModuleConfig(models.ProfileSafe).Dalfox {
+		t.Fatal("safe profile must not enable Dalfox")
+	}
+	if !models.DefaultModuleConfig(models.ProfileAdvanced).Dalfox {
+		t.Fatal("advanced profile must enable Dalfox")
+	}
+	if !models.DefaultModuleConfig(models.ProfileUltra).Dalfox {
+		t.Fatal("ultra profile must enable Dalfox")
+	}
+	for _, tc := range []struct {
+		profile models.Profile
+		enabled bool
+	}{
+		{models.ProfileSafe, false},
+		{models.ProfileAdvanced, true},
+		{models.ProfileUltra, true},
+	} {
+		mc := models.DefaultModuleConfig(tc.profile)
+		pipe := buildPipeline(anpuhttp.NewClient(), mc, models.AuthContext{}, api.Config{}, tc.profile, false, nil)
+		var saw bool
+		for _, st := range pipe.Stages {
+			if st.Label != "Dalfox" {
+				continue
+			}
+			saw = true
+			if st.Enabled != tc.enabled {
+				t.Errorf("%s: Dalfox stage enabled=%v want %v", tc.profile, st.Enabled, tc.enabled)
+			}
+			if st.Budget != 180 {
+				t.Errorf("%s: Dalfox stage budget=%d want 180", tc.profile, st.Budget)
+			}
+		}
+		if !saw {
+			t.Fatalf("%s: Dalfox stage missing from pipeline", tc.profile)
+		}
 	}
 }
 

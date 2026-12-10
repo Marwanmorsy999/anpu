@@ -88,6 +88,41 @@ signals:
       safe: miss-expected
       advanced: hit
 
+  # New reflected-XSS families (2026-12-10): the title rule requires
+  # a CONFIRMED embedded-dalfox finding (baseline + encoded/inert
+  # control + second independent signal), not any XSS-titled finding
+  # from the Active engine. These signals therefore measure the
+  # embedded fallback path specifically: with an external dalfox
+  # binary installed the embedded path does not run and they MISS by
+  # design of the stage (CI/bench calibration runs have no dalfox
+  # binary). /search above keeps the broad pre-existing rule.
+  - id: reflected-xss-attr
+    description: /xss-attr?q= reflects input unescaped in a double-quoted attribute value (expect confirmed reflected XSS).
+    path: /xss-attr
+    match:
+      title_contains: Reflected XSS confirmed
+    profiles:
+      safe: miss-expected
+      advanced: hit
+
+  - id: reflected-xss-js
+    description: /xss-js?q= reflects input unescaped in a JS string in a script block (expect confirmed reflected XSS).
+    path: /xss-js
+    match:
+      title_contains: Reflected XSS confirmed
+    profiles:
+      safe: miss-expected
+      advanced: hit
+
+  - id: reflected-xss-url
+    description: /xss-url?q= reflects input unescaped in an href attribute (expect confirmed reflected XSS).
+    path: /xss-url
+    match:
+      title_contains: Reflected XSS confirmed
+    profiles:
+      safe: miss-expected
+      advanced: hit
+
   - id: open-redirect
     description: /go?url= 302-redirects to absolute URLs.
     path: /go

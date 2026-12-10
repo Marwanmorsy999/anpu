@@ -37,8 +37,14 @@
 // tag scanner. CONFIRMABLE contexts (confirmation possible):
 //
 //   - element-content: entered body text with positive in-window
-//     evidence (a quote-aware closed tag, or a <body>/<html> region
-//     entered in-window; a truncated window with neither is UNKNOWN).
+//     evidence. On a fully scanned prefix (marker within the first
+//     400 bytes) reaching text mode is itself proof no opener is
+//     unclosed. On a TRUNCATED window only a <body>/<html> region
+//     entered in-window counts — a stray closed tag in-window (e.g.
+//     <b> inside a long <title>) is not body evidence, because any
+//     RCDATA/raw-text/script/template/select opener after that body
+//     region would itself be in-window and classify earlier, while
+//     an opener before the window cannot be ruled out otherwise.
 //   - attribute-{double,single,unquoted}: inside a generic attribute
 //     value, found by the in-tag scan in-window.
 //   - url-attribute-{double,single,unquoted}: ONLY the navigational
@@ -66,9 +72,16 @@
 //     entity-decode handler attribute values before running them, so
 //     an entity-encoded control does not neutralize there, and the
 //     code-position primary carries no encodable markup at all.
+//   - template-content: inside <template>…</template> (nesting-aware)
+//     or in the <template> opening tag's attributes. Template
+//     contents are inert by the probe payloads that matter here.
+//   - select / frameset: inside <select>…</select> (incl.
+//     option/optgroup content) or <frameset>…</frameset>, or in those
+//     elements' opening-tag attributes. In select insertion modes
+//     <svg>/<img> tokens are dropped; frameset content is frames only.
 //   - html-comment, tag (tag-name / between-attributes position), and
 //     unknown (marker absent, or window truncated with no in-window
-//     context opener/closer evidence).
+//     body-region evidence for element content).
 //
 // Limits (documented, accepted): first marker occurrence only; no DOM
 // parsing, so SVG/MathML foreign content, CDATA, template literals
@@ -76,9 +89,10 @@
 // comments/regexes can misclassify *between* contexts; the design
 // rule that keeps that from fabricating confirmations is that every
 // confirmable result requires positive in-window evidence (a scanned
-// tag/attribute pair, a closed tag or body region for element
-// content, an in-window <script> opener with a determined JS type),
-// and everything else degrades to a candidate-only kind or UNKNOWN.
+// tag/attribute pair, a <body>/<html> region entered in-window for
+// truncated element content, an in-window <script> opener with a
+// determined JS type), and everything else degrades to a
+// candidate-only kind or UNKNOWN.
 package integrations
 
 import (
@@ -108,6 +122,9 @@ const (
 	dalfoxCtxScriptData   = "script-data"
 	dalfoxCtxURLNonNav    = "url-attribute-nonnav"
 	dalfoxCtxJSEvent      = "js-event-attribute"
+	dalfoxCtxTemplate     = "template-content"
+	dalfoxCtxSelect       = "select"
+	dalfoxCtxFrameset     = "frameset"
 	dalfoxCtxComment      = "html-comment"
 	dalfoxCtxTag          = "tag"
 	dalfoxCtxUnknown      = "unknown"
@@ -353,9 +370,30 @@ func dalfoxScriptTypeIsJS(attrs map[string]string) bool {
 		"text/ecmascript", "application/ecmascript",
 		"text/jscript", "application/jscript",
 		"text/x-javascript", "application/x-javascript":
+		// application/x-javascript and text/x-javascript are real
+		// JavaScript MIME types in the HTML spec list — kept
+		// deliberately as exact matches.
 		return true
 	}
-	return strings.HasPrefix(v, "text/javascript") || strings.HasPrefix(v, "application/javascript")
+	// Legacy versioned spellings only: text/javascript1.5,
+	// application/javascript1.2 — a '.' and digits immediately after
+	// the trailing "1". Bare prefixes such as text/javascriptx are
+	// NOT JavaScript types and stay candidate-only.
+	for _, p := range []string{"text/javascript1", "application/javascript1"} {
+		if strings.HasPrefix(v, p) {
+			rest := v[len(p):]
+			if len(rest) < 2 || rest[0] != '.' {
+				return false
+			}
+			for _, c := range rest[1:] {
+				if c < '0' || c > '9' {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	return false
 }
 
 // dalfoxFindCloseTag returns the index of a plausible "</name" close
@@ -391,6 +429,162 @@ func dalfoxScanRawText(before string, contentStart int, name, kind string) (ctx 
 		return dalfoxCtxTag, 0, true
 	}
 	return "", ctag.end, false
+}
+
+// dalfoxSkipRawContent skips a script/RCDATA/raw-text element's
+// content starting at contentStart (used inside container scans).
+// ok=false means the marker sits inside that element or its close
+// tag (the caller treats the whole container as candidate-only).
+func dalfoxSkipRawContent(before string, contentStart int, name string) (next int, ok bool) {
+	closePos := dalfoxFindCloseTag(before, contentStart, name)
+	if closePos < 0 {
+		return 0, false
+	}
+	ctag := parseDalfoxTag(before, closePos)
+	if !ctag.terminated {
+		return 0, false
+	}
+	return ctag.end, true
+}
+
+// dalfoxScanContainer scans <select>/<frameset> content starting at
+// contentStart. Marker inside the container — including inside any
+// nested element, raw content, comment, or unterminated tag — is
+// done=true (candidate-only kind). A terminated matching close tag
+// resumes scanning at next. Nested script/RCDATA/raw-text/template
+// content is skipped properly so a "</select>" inside a script
+// string cannot prematurely exit the container; ambiguity always
+// resolves to done=true (candidate-only wins).
+func dalfoxScanContainer(before string, contentStart int, name string) (next int, done bool) {
+	i := contentStart
+	for i < len(before) {
+		if before[i] != '<' {
+			i++
+			continue
+		}
+		if strings.HasPrefix(before[i:], "<!--") {
+			end := strings.Index(before[i+4:], "-->")
+			if end < 0 {
+				return 0, true
+			}
+			i += 4 + end + 3
+			continue
+		}
+		var c byte
+		if i+1 < len(before) {
+			c = before[i+1]
+		}
+		if !((c >= 'a' && c <= 'z') || c == '/' || c == '!' || c == '?') {
+			i++
+			continue
+		}
+		tag := parseDalfoxTag(before, i)
+		if !tag.terminated {
+			return 0, true
+		}
+		if tag.closing && tag.name == name {
+			return tag.end, false
+		}
+		if !tag.closing {
+			switch {
+			case tag.name == "plaintext":
+				return 0, true
+			case tag.name == "script" || dalfoxIsRCDATA(tag.name) || dalfoxIsRawText(tag.name):
+				next, ok := dalfoxSkipRawContent(before, tag.end, tag.name)
+				if !ok {
+					return 0, true
+				}
+				i = next
+				continue
+			case tag.name == "template":
+				next, tdone := dalfoxScanTemplate(before, tag.end)
+				if tdone {
+					return 0, true
+				}
+				i = next
+				continue
+			}
+		}
+		i = tag.end
+	}
+	return 0, true
+}
+
+// dalfoxScanTemplate scans <template> content starting at
+// contentStart with nesting-depth tracking for nested <template>
+// elements. Marker inside the template (including inside nested
+// elements, script/RCDATA/raw-text content, select/frameset
+// containers, comments, or unterminated tags) is done=true
+// (candidate-only). Nested raw/script/select/frameset content is
+// skipped properly so closes inside strings cannot prematurely exit.
+func dalfoxScanTemplate(before string, contentStart int) (next int, done bool) {
+	depth := 1
+	i := contentStart
+	for i < len(before) {
+		if before[i] != '<' {
+			i++
+			continue
+		}
+		if strings.HasPrefix(before[i:], "<!--") {
+			end := strings.Index(before[i+4:], "-->")
+			if end < 0 {
+				return 0, true
+			}
+			i += 4 + end + 3
+			continue
+		}
+		var c byte
+		if i+1 < len(before) {
+			c = before[i+1]
+		}
+		if !((c >= 'a' && c <= 'z') || c == '/' || c == '!' || c == '?') {
+			i++
+			continue
+		}
+		tag := parseDalfoxTag(before, i)
+		if !tag.terminated {
+			return 0, true
+		}
+		if tag.closing && tag.name == "template" {
+			depth--
+			if depth == 0 {
+				return tag.end, false
+			}
+			i = tag.end
+			continue
+		}
+		if !tag.closing {
+			switch {
+			case tag.name == "template":
+				depth++
+			case tag.name == "plaintext":
+				return 0, true
+			case tag.name == "script" || dalfoxIsRCDATA(tag.name) || dalfoxIsRawText(tag.name):
+				next, ok := dalfoxSkipRawContent(before, tag.end, tag.name)
+				if !ok {
+					return 0, true
+				}
+				i = next
+				continue
+			case tag.name == "select":
+				next, sdone := dalfoxScanContainer(before, tag.end, "select")
+				if sdone {
+					return 0, true
+				}
+				i = next
+				continue
+			case tag.name == "frameset":
+				next, sdone := dalfoxScanContainer(before, tag.end, "frameset")
+				if sdone {
+					return 0, true
+				}
+				i = next
+				continue
+			}
+		}
+		i = tag.end
+	}
+	return 0, true
 }
 
 func dalfoxIsURLAttr(attr string) bool {
@@ -433,6 +627,18 @@ func dalfoxInTagContext(tag dalfoxTagParse) string {
 	} else if tag.curQuote == '\'' {
 		suffix = "single"
 	}
+	// Opening-tag attributes of template/select/frameset: a breakout
+	// quote only moves the payload into inert template/select/
+	// frameset content, so these stay candidate-only.
+	if tag.name == "template" {
+		return dalfoxCtxTemplate
+	}
+	if tag.name == "select" {
+		return dalfoxCtxSelect
+	}
+	if tag.name == "frameset" {
+		return dalfoxCtxFrameset
+	}
 	if dalfoxIsURLAttr(attr) {
 		if dalfoxNavigationalURLPair(tag.name, attr) {
 			return "url-attribute-" + suffix
@@ -471,7 +677,6 @@ func classifyDalfoxReflectionContext(bodyLower, markerLower string) string {
 	}
 	before := bodyLower[start:idx]
 
-	sawClosedTag := false
 	sawBody := false
 	i := 0
 	for i < len(before) {
@@ -501,11 +706,9 @@ func classifyDalfoxReflectionContext(bodyLower, markerLower string) string {
 			return dalfoxInTagContext(tag)
 		}
 		if tag.closing {
-			sawClosedTag = true
 			i = tag.end
 			continue
 		}
-		sawClosedTag = true
 		if tag.name == "body" || tag.name == "html" {
 			sawBody = true
 		}
@@ -542,17 +745,40 @@ func classifyDalfoxReflectionContext(bodyLower, markerLower string) string {
 				return dalfoxCtxTag
 			}
 			i = ctag.end
+		case tag.name == "template":
+			next, done := dalfoxScanTemplate(before, tag.end)
+			if done {
+				return dalfoxCtxTemplate
+			}
+			i = next
+		case tag.name == "select":
+			next, done := dalfoxScanContainer(before, tag.end, "select")
+			if done {
+				return dalfoxCtxSelect
+			}
+			i = next
+		case tag.name == "frameset":
+			next, done := dalfoxScanContainer(before, tag.end, "frameset")
+			if done {
+				return dalfoxCtxFrameset
+			}
+			i = next
 		default:
 			i = tag.end
 		}
 	}
 
 	// Marker reached in text mode. Element-content confirmation needs
-	// positive in-window evidence: a fully scanned prefix, a closed
-	// tag, or a <body>/<html> region entered in-window. A truncated
-	// window with none of those is UNKNOWN (candidate-only) — an
-	// opener outside the window (e.g. <title>) cannot be ruled out.
-	if !truncated || sawClosedTag || sawBody {
+	// positive in-window evidence. Fully scanned prefix (not
+	// truncated): reaching text mode proves no opener is unclosed.
+	// Truncated window: ONLY a <body>/<html> region entered in-window
+	// counts — any stray closed tag in-window (e.g. <b> inside a long
+	// <title>, script data island, comment, or attribute value whose
+	// opener fell outside the window) must not promote to element,
+	// because an opener outside the window cannot be ruled out,
+	// while any dangerous opener after an in-window <body> would
+	// itself be in-window and classify earlier. Otherwise UNKNOWN.
+	if !truncated || sawBody {
 		return dalfoxCtxElement
 	}
 	return dalfoxCtxUnknown

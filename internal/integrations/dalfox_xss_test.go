@@ -47,6 +47,18 @@ func TestClassifyDalfoxReflectionContext(t *testing.T) {
 		{"title-attr-rcdata", `<html><head><title data-x="MARKERx">t</title></head></html>`, dalfoxCtxRCDATA},
 		{"style-rawtext", `<html><head><style>.x{content:"MARKERx"}</style></head></html>`, dalfoxCtxRawText},
 		{"plaintext-rawtext", `<html><body><plaintext>MARKERx</html>`, dalfoxCtxRawText},
+		{"script-type-x-suffix", `<html><script type="text/javascriptx">var q="MARKERx";</script></html>`, dalfoxCtxScriptData},
+		{"script-type-legacy-15", `<html><script type="text/javascript1.5">var q="MARKERx";</script></html>`, dalfoxCtxJSDouble},
+		{"script-type-x-javascript", `<html><script type="application/x-javascript">var q="MARKERx";</script></html>`, dalfoxCtxJSDouble},
+		{"script-type-parameterised", `<html><script type="text/javascript; charset=utf-8">var q="MARKERx";</script></html>`, dalfoxCtxJSDouble},
+		{"template-content", `<html><body><template>MARKERx</template></body></html>`, dalfoxCtxTemplate},
+		{"template-attr", `<html><body><template data-x="MARKERx"></template></body></html>`, dalfoxCtxTemplate},
+		{"template-nested", `<html><body><template><template>MARKERx</template></template></body></html>`, dalfoxCtxTemplate},
+		{"after-template-body", `<html><body><template>x</template><p>MARKERx</p></body></html>`, dalfoxCtxElement},
+		{"select-content", `<html><body><select><option>MARKERx</option></select></body></html>`, dalfoxCtxSelect},
+		{"select-attr", `<html><body><select data-x="MARKERx"><option>1</option></select></body></html>`, dalfoxCtxSelect},
+		{"frameset-content", `<html><frameset><frame>MARKERx</frameset></html>`, dalfoxCtxFrameset},
+		{"after-select-body", `<html><body><select><option>1</option></select><p>MARKERx</p></body></html>`, dalfoxCtxElement},
 		{"quoted-gt-attr", `<html><body><input value="x>y MARKERx"></body></html>`, dalfoxCtxAttrDouble},
 		{"attr-after-long-text", strings.Repeat("x", 500) + `<input value="MARKERx">`, dalfoxCtxAttrDouble},
 	}
@@ -72,6 +84,34 @@ func TestClassifyDalfoxReflectionContext(t *testing.T) {
 	longBody := "<p>" + strings.Repeat("x", 500) + " markerx</p>"
 	if got := classifyDalfoxReflectionContext(longBody, "markerx"); got != dalfoxCtxUnknown {
 		t.Errorf("closed tag outside window must not confirm element, got %q", got)
+	}
+	// B1 regressions: a stray closed tag INSIDE a truncated window
+	// (inside a long <title>, JSON script island, or comment whose
+	// opener is outside the window) must not promote to element.
+	longTitleTag := "<title>" + strings.Repeat("x", 500) + "<b>markerx</title>"
+	if got := classifyDalfoxReflectionContext(longTitleTag, "markerx"); got != dalfoxCtxUnknown {
+		t.Errorf("long title with in-window <b> must be unknown, got %q", got)
+	}
+	longJSON := `<script type="application/json">` + strings.Repeat("x", 500) + "<b>markerx</script>"
+	if got := classifyDalfoxReflectionContext(longJSON, "markerx"); got != dalfoxCtxUnknown {
+		t.Errorf("long JSON script with in-window <b> must be unknown, got %q", got)
+	}
+	longComment := "<!--" + strings.Repeat("x", 500) + "<b>markerx-->"
+	if got := classifyDalfoxReflectionContext(longComment, "markerx"); got != dalfoxCtxUnknown {
+		t.Errorf("long comment with in-window <b> must be unknown, got %q", got)
+	}
+	// Genuine truncated body: <body> entered in-window is positive
+	// body-region evidence and confirms element-content.
+	longRealBody := strings.Repeat("x", 500) + "<body>" + strings.Repeat("x", 100) + "markerx"
+	if got := classifyDalfoxReflectionContext(longRealBody, "markerx"); got != dalfoxCtxElement {
+		t.Errorf("in-window <body> with truncated text tail must be element, got %q", got)
+	}
+	// Window boundaries: idx==400 is fully scanned; idx==401 is not.
+	if got := classifyDalfoxReflectionContext(strings.Repeat("x", 400)+"markerx", "markerx"); got != dalfoxCtxElement {
+		t.Errorf("marker at exactly 400 must be fully-scanned element, got %q", got)
+	}
+	if got := classifyDalfoxReflectionContext(strings.Repeat("x", 401)+"markerx", "markerx"); got != dalfoxCtxUnknown {
+		t.Errorf("marker at 401 with no body evidence must be unknown, got %q", got)
 	}
 }
 
@@ -100,6 +140,9 @@ func TestDalfoxCorroboratedMatrix(t *testing.T) {
 		{"url-nonnav context", true, dalfoxCtxURLNonNav, 3, true, true, false},
 		{"js-event context", true, dalfoxCtxJSEvent, 3, true, true, false},
 		{"tag context", true, dalfoxCtxTag, 3, true, true, false},
+		{"template context", true, dalfoxCtxTemplate, 3, true, true, false},
+		{"select context", true, dalfoxCtxSelect, 3, true, true, false},
+		{"frameset context", true, dalfoxCtxFrameset, 3, true, true, false},
 	}
 	for _, c := range cases {
 		if got := dalfoxCorroborated(c.baseline, c.ctx, c.distinct, c.controlAttempted, c.controlClean); got != c.wantConfirmed {
@@ -163,7 +206,7 @@ func TestDalfoxProbesForContextFamilies(t *testing.T) {
 			}
 		}
 	}
-	for _, ctx := range []string{dalfoxCtxComment, dalfoxCtxUnknown, dalfoxCtxTag, dalfoxCtxRCDATA, dalfoxCtxRawText, dalfoxCtxScriptData, dalfoxCtxURLNonNav, dalfoxCtxJSEvent} {
+	for _, ctx := range []string{dalfoxCtxComment, dalfoxCtxUnknown, dalfoxCtxTag, dalfoxCtxRCDATA, dalfoxCtxRawText, dalfoxCtxScriptData, dalfoxCtxURLNonNav, dalfoxCtxJSEvent, dalfoxCtxTemplate, dalfoxCtxSelect, dalfoxCtxFrameset} {
 		if _, ok := dalfoxProbesForContext(ctx, tokenFor); ok {
 			t.Errorf("%s must have no confirmable family", ctx)
 		}
@@ -274,6 +317,18 @@ func reflectiveHandler(transform func(string) string) http.HandlerFunc {
 			_, _ = w.Write([]byte(`<html><body><input value="x>y ` + q + `"></body></html>`))
 		case "/long-title":
 			_, _ = w.Write([]byte(`<html><head><title>` + strings.Repeat("x", 500) + q + `</title></head></html>`))
+		case "/long-title-tag":
+			_, _ = w.Write([]byte(`<html><head><title>` + strings.Repeat("x", 500) + `<b>` + q + `</title></head></html>`))
+		case "/long-json":
+			_, _ = w.Write([]byte(`<html><body><script type="application/json">` + strings.Repeat("x", 500) + `<b>` + q + `</script></body></html>`))
+		case "/template":
+			_, _ = w.Write([]byte(`<html><body><template>` + q + `</template></body></html>`))
+		case "/template-attr":
+			_, _ = w.Write([]byte(`<html><body><template data-x="` + q + `">x</template></body></html>`))
+		case "/select":
+			_, _ = w.Write([]byte(`<html><body><select><option>` + q + `</option></select></body></html>`))
+		case "/long-body":
+			_, _ = w.Write([]byte(strings.Repeat("x", 500) + `<body><p>` + q + `</p></body>`))
 		default:
 			_, _ = w.Write([]byte(`<html><body><p>hi ` + q + `</p></body></html>`))
 		}
@@ -392,6 +447,11 @@ func TestDalfoxEmbeddedCandidateOnlySinks(t *testing.T) {
 		"/script-json?q=anpu",
 		"/event-handler?q=anpu",
 		"/long-title?q=anpu",
+		"/long-title-tag?q=anpu",
+		"/long-json?q=anpu",
+		"/template?q=anpu",
+		"/template-attr?q=anpu",
+		"/select?q=anpu",
 	} {
 		t.Run(path, func(t *testing.T) {
 			srv := httptest.NewServer(reflectiveHandler(nil))
@@ -406,6 +466,24 @@ func TestDalfoxEmbeddedCandidateOnlySinks(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestDalfoxEmbeddedLongBodyConfirms is the B1 positive control: a
+// truncated window whose <body> region was entered in-window still
+// confirms element-content legitimately.
+func TestDalfoxEmbeddedLongBodyConfirms(t *testing.T) {
+	srv := httptest.NewServer(reflectiveHandler(nil))
+	defer srv.Close()
+	findings := runDalfoxEmbedded(t, srv.URL, "/long-body?q=anpu")
+	var confirmed *models.Finding
+	for i := range findings {
+		if strings.Contains(findings[i].Title, "Reflected XSS confirmed") {
+			confirmed = &findings[i]
+		}
+	}
+	if confirmed == nil {
+		t.Fatalf("in-window <body> sink must still confirm, got %+v", findings)
 	}
 }
 

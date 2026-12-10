@@ -679,3 +679,31 @@ no dalfox payload requests under safe. The gated
 `docs/benchmark.md` table was regenerated via `--refresh-docs`;
 verdict rows are unchanged (the diff is the provenance line plus
 prose fixes).
+
+**Second fix-round addendum (2026-12-10).** Re-review reproduced
+three residual fabricated-confirmation paths and all are closed.
+B1: on a truncated (>400-byte) window, element-content now requires
+`<body>`/`<html>` region evidence entered in-window only — a stray
+closed tag inside a long `<title>`, JSON script island, comment, or
+attribute region no longer promotes to confirmable (long
+`<title>`+`<b>`, long JSON script+`<b>` sinks now candidate-only;
+a genuine in-window `<body>` with a long text tail still confirms,
+covered by unit and HTTP tests). B2: `<template>` content (nesting-
+aware) and `<template>` opening-tag attributes are candidate-only.
+B3: `<select>` and `<frameset>` content and their opening-tag
+attributes are candidate-only. Script-type matching was also
+tightened to exact JavaScript MIME types plus legacy
+`text/javascript1.x`/`application/javascript1.x` spellings
+(`text/javascriptx` is now script-data; `application/x-javascript`
+stays JS deliberately, as a real JS MIME type). No fixture or
+ground-truth semantics changed and classification paths for the
+fixture pages are unchanged (baseline marker offsets are 82/120/74/67
+bytes for `/search`, `/xss-attr`, `/xss-js`, `/xss-url` — all inside
+the fully-scanned window, and none of the fixture pages use
+template/select/frameset containers), so the 5-run claim above
+stands without a rerun; verified this round by a targeted
+advanced scan (`--only endpoints,dalfox`) against the fixture in
+which all four contexts still emitted "Reflected XSS confirmed"
+(High/High), plus a safe-profile scan whose access log contains
+zero dalfox payload requests (Dalfox stage skipped on safe). The
+gated `docs/benchmark.md` table is unchanged this round.

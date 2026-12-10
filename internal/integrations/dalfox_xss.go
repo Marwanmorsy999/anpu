@@ -420,15 +420,25 @@ func dalfoxScriptTypeIsJS(attrs map[string]string) bool {
 //     "<!--</script>" DOES close); "<!--" stays escaped.
 //   - double-escaped: an appropriate </script end tag drops back to
 //     escaped — it is NOT a close; <script stays double-escaped.
+//   - escaped/double-escaped: "-->" (or "--!>") exits to data.
 //
 // Tag recognition requires a delimiter (whitespace, '/', '>', or EOF)
-// after the name, so <scriptx is not an opener. Inner <script start
-// tags and double-escape </script end tags are skipped quote-aware
-// via parseDalfoxTag. Returns the genuine close tag's index, or -1
-// when the prefix ends first (EOF), plus whether double-escaped
-// state was entered before the close/EOF. Every </script> search in
-// this package goes through here; dalfoxFindCloseTag is only for
-// non-script elements, which have no escape states.
+// after the name, so <scriptx is not an opener. Genuine closes in
+// data/escaped state parse attributes (callers skip the close tag
+// quote-aware). Double-escape start/end TRANSITIONS do not parse
+// attributes — per spec those tokenizer states do not consume tag
+// attributes: "</script" + delimiter in double-escaped emits the
+// delimiter and returns to escaped TEXT scanning, so a following
+// a="<script>" is escaped text whose <script> re-enters
+// double-escape. Transitions therefore advance past the name only
+// and continue char-by-char. Returns the genuine close tag's index,
+// or -1 when the prefix ends first (EOF), plus whether
+// double-escaped state was ever entered before the close/EOF —
+// sticky by design: once entered, in-script markers stay
+// candidate-only (deliberate conservative recall loss). Every
+// </script> search in this package goes through here;
+// dalfoxFindCloseTag is only for non-script elements, which have no
+// escape states.
 func dalfoxFindScriptClose(s string, contentStart int) (closePos int, doubleEscaped bool) {
 	const (
 		stData = iota
@@ -443,14 +453,19 @@ func dalfoxFindScriptClose(s string, contentStart int) (closePos int, doubleEsca
 		after := i + len(prefix)
 		return after >= len(s) || dalfoxIsSpace(s[after]) || s[after] == '/' || s[after] == '>'
 	}
-	skipTag := func(i int) (int, bool) {
-		tag := parseDalfoxTag(s, i)
-		if !tag.terminated {
-			return 0, false
-		}
-		return tag.end, true
-	}
 	for i := contentStart; i < len(s); {
+		if state != stData {
+			if strings.HasPrefix(s[i:], "-->") {
+				state = stData
+				i += 3
+				continue
+			}
+			if strings.HasPrefix(s[i:], "--!>") {
+				state = stData
+				i += 4
+				continue
+			}
+		}
 		if s[i] != '<' {
 			i++
 			continue
@@ -463,28 +478,23 @@ func dalfoxFindScriptClose(s string, contentStart int) (closePos int, doubleEsca
 			continue
 		}
 		if tagAt(i, "</script") {
-			switch state {
-			case stDoubleEscaped:
-				// Drops back to escaped; NOT a close.
+			if state == stDoubleEscaped {
+				// Drops back to escaped; NOT a close. No
+				// attribute parsing in this state: advance
+				// past the name only (the delimiter char is
+				// processed next iteration as escaped text).
 				state = stEscaped
-				next, ok := skipTag(i)
-				if !ok {
-					return -1, doubleEscaped
-				}
-				i = next
-			default:
-				return i, doubleEscaped
+				i += len("</script")
+				continue
 			}
-			continue
+			return i, doubleEscaped
 		}
 		if tagAt(i, "<script") && state != stData {
+			// No attribute parsing on start-tag transitions
+			// either: advance past the name only.
 			state = stDoubleEscaped
 			doubleEscaped = true
-			next, ok := skipTag(i)
-			if !ok {
-				return -1, doubleEscaped
-			}
-			i = next
+			i += len("<script")
 			continue
 		}
 		i++

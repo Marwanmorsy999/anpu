@@ -43,6 +43,15 @@ func TestClassifyDalfoxReflectionContext(t *testing.T) {
 		{"script-single-escape-closes", `<html><body><script><!--</script><p>MARKERx</p></body></html>`, dalfoxCtxElement},
 		{"script-double-escape-genuine-close", `<html><body><script><!--<script></script></script><p>MARKERx</p></body></html>`, dalfoxCtxElement},
 		{"scriptx-not-opener-single-escape", `<html><body><script><!--<scriptx></script><p>MARKERx</p></body></html>`, dalfoxCtxElement},
+		{"script-double-pattr-quoted", `<html><body><script><!--<script></script a="<script>"></script><p>MARKERx</p></script></body></html>`, dalfoxCtxScriptDoubleEscaped},
+		{"script-double-pattr-unquoted", `<html><body><script><!--<script></script a=<script>></script><p>MARKERx</p></script></body></html>`, dalfoxCtxScriptDoubleEscaped},
+		{"script-double-pattr-genuine-resume", `<html><body><script><!--<script></script a="<script>"></script><p>PRE</p></script><p>MARKERx</p></body></html>`, dalfoxCtxElement},
+		{"script-double-pattr-note3", `<html><body><script><!--<script></script a="</script>"><p>MARKERx</p></body></html>`, dalfoxCtxElement},
+		{"script-dashdash-exit", `<html><body><script><!-- x --><script></script><p>MARKERx</p></body></html>`, dalfoxCtxElement},
+		{"script-double-dashdash-exit", `<html><body><script><!--<script> --></script><p>MARKERx</p></body></html>`, dalfoxCtxElement},
+		{"script-genuine-close-attrs", `<html><body><script>var q=1;</script a=">"><p>MARKERx</p></body></html>`, dalfoxCtxElement},
+		{"template-double-pattr", `<html><body><template><script><!--<script></script a="<script>"></script></template><p>MARKERx</script></template></body></html>`, dalfoxCtxTemplate},
+		{"select-double-pattr", `<html><body><select><script><!--<script></script a="<script>"></script></select><p>MARKERx</script></select></body></html>`, dalfoxCtxSelect},
 		{"template-double-escape", `<html><body><template><script><!--<script></script><p>MARKERx</p></script></template></body></html>`, dalfoxCtxTemplate},
 		{"frameset-double-escape", `<html><frameset><script><!--<script></script><p>MARKERx</p></script></frameset></html>`, dalfoxCtxFrameset},
 		{"select-double-escape", `<html><body><select><script><!--<script></script><p>MARKERx</p></script></select></body></html>`, dalfoxCtxSelect},
@@ -396,6 +405,12 @@ func reflectiveHandler(transform func(string) string) http.HandlerFunc {
 			_, _ = w.Write([]byte(`<html><frameset><script><!--<script></script><p>` + q + `</p></script></frameset></html>`))
 		case "/script-single-escape":
 			_, _ = w.Write([]byte(`<html><body><script><!--</script><p>` + q + `</p></body></html>`))
+		case "/script-double-pattr":
+			_, _ = w.Write([]byte(`<html><body><script><!--<script></script a="<script>"></script><p>` + q + `</p></script></body></html>`))
+		case "/template-double-pattr":
+			_, _ = w.Write([]byte(`<html><body><template><script><!--<script></script a="<script>"></script></template><p>` + q + `</p></script></template></body></html>`))
+		case "/select-double-pattr":
+			_, _ = w.Write([]byte(`<html><body><select><script><!--<script></script a="<script>"></script></select><p>` + q + `</p></script></select></body></html>`))
 		default:
 			_, _ = w.Write([]byte(`<html><body><p>hi ` + q + `</p></body></html>`))
 		}
@@ -526,6 +541,9 @@ func TestDalfoxEmbeddedCandidateOnlySinks(t *testing.T) {
 		"/script-double-escape?q=anpu",
 		"/template-double-escape?q=anpu",
 		"/frameset-double-escape?q=anpu",
+		"/script-double-pattr?q=anpu",
+		"/template-double-pattr?q=anpu",
+		"/select-double-pattr?q=anpu",
 	} {
 		t.Run(path, func(t *testing.T) {
 			srv := httptest.NewServer(reflectiveHandler(nil))
@@ -547,6 +565,9 @@ func TestDalfoxEmbeddedCandidateOnlySinks(t *testing.T) {
 			}
 			if f.Severity != models.SeverityMedium || f.Confidence != models.ConfidenceMedium {
 				t.Fatalf("%s: candidate must be Medium/Medium, got %s/%s", path, f.Severity, f.Confidence)
+			}
+			if f.Source != models.SourceDalfox {
+				t.Fatalf("%s: candidate must come from the dalfox embedded stage, got source %q", path, f.Source)
 			}
 		})
 	}
@@ -589,6 +610,9 @@ func TestDalfoxEmbeddedSingleEscapeStillConfirms(t *testing.T) {
 	}
 	if confirmed == nil {
 		t.Fatalf("single-escape sink must still confirm as element, got %+v", findings)
+	}
+	if confirmed.Severity != models.SeverityHigh || confirmed.Confidence != models.ConfidenceHigh {
+		t.Fatalf("single-escape confirmation must be High/High, got %s/%s", confirmed.Severity, confirmed.Confidence)
 	}
 	if !strings.Contains(confirmed.Evidence.Observed, dalfoxCtxElement+" context") {
 		t.Fatalf("single-escape confirmation must be element-content tier: %q", confirmed.Evidence.Observed)

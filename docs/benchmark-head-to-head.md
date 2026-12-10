@@ -751,3 +751,23 @@ four fixture contexts are unchanged, and the targeted fixed-binary
 scan this round again emitted exactly the four High/High
 confirmed findings with zero dalfox payloads under safe; the
 5-run claim and gated table stand unchanged.
+
+**Fifth fix-round addendum (2026-12-10).** A pseudo-attribute
+variant of the double-escape path is closed:
+`</script a="<script>">` inside a double-escaped script no longer
+has its quoted contents swallowed as end-tag attributes — per
+spec, double-escape start/end transitions do not parse attributes,
+so the transitions now advance past the tag name only and continue
+char-by-char; the `<script>` inside the pseudo-attribute re-enters
+double-escape and the following `</script>` only drops back to
+escaped, leaving the marker in inert script text
+(`script-double-escaped` candidate-only at top level, container
+kinds inside template/select). Genuine closes in data/escaped
+state still parse attributes quote-aware, single-escape still
+closes and confirms (positive-control test), and `-->`/`--!>`
+now exit escaped/double-escaped states to plain script data
+(fixing two false-negative shapes). Fixture paths unchanged (no
+escape sequences in fixture pages): targeted fixed-binary scan
+again emitted exactly the four High/High confirmed findings with
+zero dalfox payloads under safe; the 5-run claim and gated table
+stand unchanged.

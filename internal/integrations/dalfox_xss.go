@@ -200,7 +200,7 @@ func scanJSStringQuote(s string) byte {
 			}
 			if c == '/' && i+1 < len(s) && s[i+1] == '*' {
 				i += 2
-				for i+1 < len(s) && !(s[i] == '*' && s[i+1] == '/') {
+				for i+1 < len(s) && (s[i] != '*' || s[i+1] != '/') {
 					i++
 				}
 				i++ // land on the closing slash; loop increment moves past
@@ -600,7 +600,7 @@ func dalfoxScanContainer(before string, contentStart int, name string) (next int
 		if i+1 < len(before) {
 			c = before[i+1]
 		}
-		if !((c >= 'a' && c <= 'z') || c == '/' || c == '!' || c == '?') {
+		if (c < 'a' || c > 'z') && c != '/' && c != '!' && c != '?' {
 			i++
 			continue
 		}
@@ -673,7 +673,7 @@ func dalfoxScanTemplate(before string, contentStart int) (next int, done bool) {
 		if i+1 < len(before) {
 			c = before[i+1]
 		}
-		if !((c >= 'a' && c <= 'z') || c == '/' || c == '!' || c == '?') {
+		if (c < 'a' || c > 'z') && c != '/' && c != '!' && c != '?' {
 			i++
 			continue
 		}
@@ -758,9 +758,10 @@ func dalfoxInTagContext(tag dalfoxTagParse) string {
 		return dalfoxCtxJSEvent
 	}
 	suffix := "unquoted"
-	if tag.curQuote == '"' {
+	switch tag.curQuote {
+	case '"':
 		suffix = "double"
-	} else if tag.curQuote == '\'' {
+	case '\'':
 		suffix = "single"
 	}
 	// Opening-tag attributes of template/select/frameset: a breakout

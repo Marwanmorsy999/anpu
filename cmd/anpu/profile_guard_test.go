@@ -71,6 +71,50 @@ func TestDalfoxProfileGating(t *testing.T) {
 	}
 }
 
+// TestRedirectPackProfileGating pins the open-redirect stage
+// assignment: the corroboration families run only where the stage
+// already ran (advanced/ultra). Safe produces no redirectpack
+// requests because the stage is disabled, and the stage declares the
+// corroboration worst-case budget (6 targets x 17 requests).
+func TestRedirectPackProfileGating(t *testing.T) {
+	if models.DefaultModuleConfig(models.ProfileSafe).RedirectPack {
+		t.Fatal("safe profile must not enable RedirectPack")
+	}
+	if !models.DefaultModuleConfig(models.ProfileAdvanced).RedirectPack {
+		t.Fatal("advanced profile must enable RedirectPack")
+	}
+	if !models.DefaultModuleConfig(models.ProfileUltra).RedirectPack {
+		t.Fatal("ultra profile must enable RedirectPack")
+	}
+	for _, tc := range []struct {
+		profile models.Profile
+		enabled bool
+	}{
+		{models.ProfileSafe, false},
+		{models.ProfileAdvanced, true},
+		{models.ProfileUltra, true},
+	} {
+		mc := models.DefaultModuleConfig(tc.profile)
+		pipe := buildPipeline(anpuhttp.NewClient(), mc, models.AuthContext{}, api.Config{}, tc.profile, false, nil)
+		var saw bool
+		for _, st := range pipe.Stages {
+			if st.Label != "RedirectPack" {
+				continue
+			}
+			saw = true
+			if st.Enabled != tc.enabled {
+				t.Errorf("%s: RedirectPack stage enabled=%v want %v", tc.profile, st.Enabled, tc.enabled)
+			}
+			if st.Budget != 102 {
+				t.Errorf("%s: RedirectPack stage budget=%d want 102", tc.profile, st.Budget)
+			}
+		}
+		if !saw {
+			t.Fatalf("%s: RedirectPack stage missing from pipeline", tc.profile)
+		}
+	}
+}
+
 // TestScanDefaultProfileIsSafe ensures the --profile flag defaults to safe,
 // never ultra, so an active scan is never the default behavior.
 func TestScanDefaultProfileIsSafe(t *testing.T) {

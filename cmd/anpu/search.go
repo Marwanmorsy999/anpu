@@ -126,7 +126,7 @@ func allToolsRanked() []toolInfo {
 		{"NoSQLExpand", "NoSQL operator differential, no extraction (18 reqs)", "advanced", 2},
 		{"H2Smuggle", "H2 desync safe-subset timing, adversarial-gated (5 reqs)", "advanced", 2},
 		{"H2FP", "H2 ALPN + H3 Alt-Svc fingerprint (1 req)", "safe", 1},
-		{"RedirectPack", "open-redirect 10-payload pack, no-follow (22 reqs)", "advanced", 2},
+		{"RedirectPack", "open-redirect corroboration pack, no-follow (102 reqs)", "advanced", 2},
 		{"LFIPack", "LFI wrapper pack, marker + differential (20 reqs)", "advanced", 2},
 		{"CVEPack", "CVE version-sigs + inert Spring differential (3 reqs)", "advanced", 2},
 		{"CORSPlus", "null/evil/subdomain credentialed matrix (12 reqs)", "advanced", 2},

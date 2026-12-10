@@ -46,6 +46,9 @@ loopback bind inside the container would refuse them.)
 | `/xss-js?q=` (JS-string reflection) | `reflected-xss-js` | dalfox embedded corroborated XSS (`advanced`) |
 | `/xss-url?q=` (href reflection) | `reflected-xss-url` | dalfox embedded corroborated XSS (`advanced`) |
 | `/go?url=` (302 to absolute URL) | `open-redirect` | redirectpack / active redirect (`advanced`) |
+| `/go-backslash?target=` (raw Location reflection) | `open-redirect-backslash` | redirectpack corroborated (`advanced`) |
+| `/go-encoded?next=` (double-decode redirect) | `open-redirect-encoding` | redirectpack corroborated (`advanced`) |
+| `/go-allowlist?dest=` (flawed own-host authority check) | `open-redirect-allowlist` | redirectpack corroborated (`advanced`) |
 
 The homepage links every vector and carries a GET search form plus a
 POST comment form, so crawlers discover the parameters without any

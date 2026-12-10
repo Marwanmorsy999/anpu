@@ -115,7 +115,7 @@ func runToolsStatus(cmd *cobra.Command) error {
 		{"NoSQLExpand", "NoSQL operator differential, no extraction (18 reqs)"},
 		{"H2Smuggle", "H2 desync safe-subset timing, adversarial-gated (5 reqs)"},
 		{"H2FP", "H2 ALPN + H3 Alt-Svc fingerprint (1 req)"},
-		{"RedirectPack", "open-redirect 10-payload pack, no-follow (22 reqs)"},
+		{"RedirectPack", "open-redirect corroboration pack, no-follow (102 reqs)"},
 		{"LFIPack", "LFI wrapper pack, marker + differential (20 reqs)"},
 		{"CVEPack", "CVE version-sigs + inert Spring differential (3 reqs)"},
 		{"CORSPlus", "null/evil/subdomain credentialed matrix (12 reqs)"},

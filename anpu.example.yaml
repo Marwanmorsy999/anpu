@@ -111,7 +111,7 @@ modules:
   nosqlexpand: true   # NoSQL differential (18 reqs)
   h2smuggle: true     # H2 desync safe-subset (adversarial-gated)
   h2fp: true          # H2/H3 fingerprint (safe+)
-  redirectpack: true  # open-redirect pack (22 reqs)
+  redirectpack: true  # open-redirect corroboration pack (102 reqs)
   lfipack: true       # LFI pack (20 reqs)
   cvepack: true       # CVE behavior probes (3 reqs)
   corsplus: true      # CORS matrix (12 reqs)

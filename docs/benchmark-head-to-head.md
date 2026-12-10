@@ -5,11 +5,11 @@ Implements the fair head-to-head method defined in
 section 3.4 (plan P2-4), with the limits from section 3.5. This harness
 is **tester-run, not CI**: the gated honesty bench in
 [`docs/benchmark.md`](benchmark.md) is unchanged and remains the only
-freshness-gated measurement. Numbers below are ANPU-only spike results
-quoted exactly from the harness `summary.json` described in
-[Spike results](#spike-results); no competitor numbers exist in this
-document because no competitor was run (see
-[External tools](#external-tools)).
+freshness-gated measurement. Numbers in the spike section below are
+ANPU-only spike results quoted exactly from the harness
+`summary.json` described in [Spike results](#spike-results); the spike
+measured no competitor tools (see [External tools](#external-tools)) —
+a later dated section reports a pinned-nuclei run.
 
 ## Protocol summary
 
@@ -210,7 +210,8 @@ free afterwards).
 ## External tools
 
 Competitor tools were **not run** in this spike, and no competitor
-numbers are published here (none exist). External slot status from
+numbers are published in the spike section (none exist there; a later
+dated section reports a pinned-nuclei run). External slot status from
 `summary.json`: not run (no command configured; nuclei scope
 equivalence must be declared before any run per protocol §3.4.1).
 No tool was installed by this work.
@@ -287,7 +288,7 @@ no release workflow was re-run and nothing was published.
 | B. ANPU advanced | ANPU `anpu version 0.5.11` (same build) | ANPU `advanced` profile | 1 run, indicative only (never claim-grade) | 192.439 s (bench record duration 192.3555207 s) |
 | C. ANPU ultra | ANPU `anpu version 0.5.11` (same build) | ANPU `ultra` profile; the only profile whose pipeline includes the ZAP stage (`pipeline_stages.go`: "ultra profile only") | 1 run, indicative only | 195.899 s (bench record duration 195.8080116 s); completed well inside the 20-minute cap — not INCOMPLETE |
 | D. Raw nuclei | nuclei v3.11.1 pinned (`GOTOOLCHAIN=go1.27.4 go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@v3.11.1`, `GOBIN=<temp>`); `--version` output verbatim: `[INF] Nuclei Engine Version: v3.11.1` (config dir `C:\Users\maram\AppData\Roaming\nuclei`, cache dir `C:\Users\maram\AppData\Local\nuclei`, PDCP dir `C:\Users\maram\.pdcp`) | **Default template set, NOT equivalent to ANPU advanced (per research section 3.4.1). This caveat applies wherever the nuclei column appears.** Command: `nuclei -u http://127.0.0.1:8901 -jsonl -o <temp>/nuclei.jsonl -silent -timeout 10` (no `-rate-limit` added; no fixture thread exhaustion observed). Template provenance: `$HOME\nuclei-templates` (pre-existing on this host; not downloaded by this task), 14,633 `*.yaml` files (plus 22 `*.yml`), no `.git` directory (git HEAD unavailable), `TEMPLATES-STATS.json` last written 2026-12-08 23:58:28 local, directory/`.checksum` last written 2026-12-09 00:01:26 local | 1 run, indicative only | 414.204 s; completed well inside the 20-minute cap — not INCOMPLETE |
-| E. ZAP fallback (ANPU embedded, no daemon) | ANPU embedded ZAP fallback (no zap binary/daemon installed — verified: `where zap.bat/zap.sh/zaproxy/zap` all absent; Docker CLI present but daemon unreachable, `docker info` exit 1; ANPU `doctor` under the isolated env reported nuclei not installed and ZAP embedded-only) | Fallback checks only (`zap.go` `runEmbedded`: clickjacking framing, robots.txt sensitive Disallow entries, mixed content, verbose error pages). **Fallback != raw ZAP; these numbers must never be presented as raw ZAP results.** | Extracted from the B/C profile runs plus targeted scan probes (below); indicative only | Fallback runs inside the B/C walls (its own requests are inside those phases' access-log deltas); standalone probe walls: `--only zap` ultra scan 3.935 s / 5 requests, full ultra scan probe 193.175 s / 904 requests |
+| E. ZAP fallback (ANPU embedded, no daemon) | ANPU embedded ZAP fallback (no zap binary or ZAP daemon on this host — environment description, not an archived log artifact; the run driver sets empty temp `GOPATH`/`GOBIN`/`ANPU_HOME`, isolating ANPU's own tool resolution and history, and the scan JSON's `detection_method` = "embedded ZAP passive check: framing headers absent" proves fallback execution — by `zap.go` `Run`, that path runs only when neither a reachable Docker daemon nor a zap binary resolves) | Fallback checks only (`zap.go` `runEmbedded`: clickjacking framing, robots.txt sensitive Disallow entries, mixed content, verbose error pages). **Fallback != raw ZAP; these numbers must never be presented as raw ZAP results.** | Extracted from the C (ultra) profile run plus targeted scan probes (below); indicative only | Fallback runs inside the C wall (its own requests are inside that phase's access-log delta); standalone probe walls: `--only zap` ultra scan 3.935 s / 5 requests, full ultra scan probe 193.175 s / 904 requests |
 
 Environment and fixture:
 
@@ -383,7 +384,7 @@ findings totals from bench JSON / nuclei JSONL):
 | B. ANPU advanced (1 run) | 28 (15 confirmed / 13 unconfirmed; 22 unmatched) | 901 | Single run; indicative only. |
 | C. ANPU ultra (1 run) | 31 (17 confirmed / 14 unconfirmed; 25 unmatched) | 904 | The +3 vs advanced is 1 `security-headers` + 2 `misconfiguration` (includes the ZAP fallback clickjacking finding). |
 | D. Raw nuclei (1 run) | 13 findings (4 distinct template-ids: `http-missing-security-headers` x10, `generic-env` x1, `zip-backup-files` x1, `tech-detect` x1) | 16,435 | Default template set; NOT equivalent to ANPU advanced. Mapped 12/13; unmapped 1 (`tech-detect`). |
-| E. ZAP fallback (extracted) | 1 fallback finding in the ultra execution (`source` = `zap`, `detection_method` = "embedded ZAP passive check: framing headers absent"; `--only zap` ultra probe: 1 finding, 5 requests, 3.935 s) | Inside B/C deltas (standalone probe: 5 requests) | Advanced profile: ZAP stage not enabled (ultra-only), so 0 fallback findings there by design. |
+| E. ZAP fallback (extracted) | 1 fallback finding in the ultra execution (`source` = `zap`, `detection_method` = "embedded ZAP passive check: framing headers absent"; `--only zap` ultra probe: 1 finding, 5 requests, 3.935 s) | Inside the C delta (standalone probe: 5 requests) | Advanced profile: ZAP stage not enabled (ultra-only), so 0 fallback findings there by design. |
 
 Matched-finding titles behind the ANPU HITs (bench JSON, identical
 across B and C): `weak-headers` — "Security headers posture — 8 of 8
@@ -436,14 +437,16 @@ which outranks "safe-only expected miss". Evidence pointers are to
 the tables/artifacts above.
 
 1. **reflected-xss/injection** (`reflected-xss`): missed by raw
-   nuclei (0 mapped findings under `/search`) and by the ZAP
-   fallback (0 findings); detected only by ANPU advanced/ultra
-   (embedded dalfox candidate). Weakest class: two of three
-   non-safe configs miss it.
+   nuclei (raw nuclei with default templates — not equivalent in scope
+   to ANPU advanced; see Method; 0 mapped findings under `/search`)
+   and by the ZAP fallback (0 findings); detected only by ANPU
+   advanced/ultra (embedded dalfox candidate). Weakest class: two of
+   three non-safe configs miss it.
 2. **open-redirect** (`open-redirect`): missed by raw nuclei
-   (0 mapped findings under `/go`) and by the ZAP fallback (0
-   findings); detected only by ANPU advanced/ultra (redirectpack).
-   Same tier as #1.
+   (raw nuclei with default templates — not equivalent in scope to
+   ANPU advanced; see Method; 0 mapped findings under `/go`) and by
+   the ZAP fallback (0 findings); detected only by ANPU
+   advanced/ultra (redirectpack). Same tier as #1.
 3. **exposed-config/secrets** (`exposed-env`): missed by the ZAP
    fallback (0 findings; fallback has no .env check) and expected
    MISS under ANPU safe; HIT by ANPU advanced/ultra and by raw
@@ -489,10 +492,10 @@ design (verdict `ok` in all 5 runs).
   The fallback stage is ultra-only in ANPU's pipeline, so the
   advanced run contains no fallback execution by design.
 - Request totals are comparable only because both sides were counted
-  at the fixture access log. Nuclei issued ~18x the requests of
-  ANPU advanced/ultra combined (16,435 vs 901/904) for 13 findings
-  vs 28/31 — a volume observation on this fixture, not an efficiency
-  claim about either tool in general.
+  at the fixture access log. Nuclei issued ~18x either single ANPU
+  run (16,435 vs 901 advanced / 904 ultra) for 13 findings vs 28/31
+  — a volume observation on this fixture, not an efficiency claim
+  about either tool in general.
 - Signal-level matching flatters multi-engine tools (any engine's
   HIT counts) and hides dead rules, for ANPU and nuclei alike.
 - Unmatched/unmapped findings are counted, never auto-labelled

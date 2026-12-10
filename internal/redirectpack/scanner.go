@@ -16,7 +16,13 @@
 //     (none/relative/same-host/subdomain), an encoded control that
 //     does NOT redirect to the sentinel, and at least two DISTINCT
 //     variant families redirecting to the sentinel host. Title:
-//     "Open redirect confirmed in parameter …".
+//     "Open redirect confirmed in parameter …". Only a 3xx
+//     response's Location counts toward a family hit or candidate
+//     anchor — a 200 carrying a sentinel Location does not navigate
+//     in a browser and is ignored. (Distinctness is by construction
+//     family: a generic https://-prefix reflector can confirm via
+//     absolute + allowlist-absolute — both are https://-prefixed
+//     landings on the sentinel; that is the documented taxonomy.)
 //   - CANDIDATE (Medium/Medium): any single-family sentinel redirect
 //     or any other external redirect — the pre-corroboration finding
 //     shape and title ("Open redirect via …") preserved, tier capped
@@ -142,19 +148,28 @@ func (s *Scanner) Run(ctx context.Context, sc *scanner.ScanContext) (result scan
 		param := t.Param
 
 		// Baseline: benign internal value; record its Location class.
-		bStatus, bLoc, bAttempted := noFollow(withParam(t.URL, param, redirectBaselineValue))
-		if !bAttempted {
+		// The leg counts as attempted only when a response was
+		// actually received (status > 0), mirroring dalfox's
+		// resp != nil rule: a transport failure leaks class "none"
+		// and must not pass the leg. Budget denial (attempted=false)
+		// still stops the stage; a transport failure merely leaves
+		// the leg unattempted, capping this parameter at candidate.
+		bStatus, bLoc, bCharged := noFollow(withParam(t.URL, param, redirectBaselineValue))
+		if !bCharged {
 			break
 		}
+		bAttempted := bStatus > 0
 		bClass := classifyRedirectLocation(bLoc, targetHost, sentinel)
 
 		// Control: encoded/neutralized sentinel reference that must
-		// NOT land on the sentinel host.
+		// NOT land on the sentinel host. Same received-response rule
+		// as the baseline leg.
 		controlValue := redirectControlValue(sentinel)
-		cStatus, cLoc, cAttempted := noFollow(withParam(t.URL, param, controlValue))
-		if !cAttempted {
+		cStatus, cLoc, cCharged := noFollow(withParam(t.URL, param, controlValue))
+		if !cCharged {
 			break
 		}
+		cAttempted := cStatus > 0
 		cClass := classifyRedirectLocation(cLoc, targetHost, sentinel)
 
 		familyHits := map[string]redirectHit{}
@@ -164,6 +179,13 @@ func (s *Scanner) Run(ctx context.Context, sc *scanner.ScanContext) (result scan
 			status, loc, attempted := noFollow(withParam(t.URL, param, v.Payload))
 			if !attempted {
 				break
+			}
+			// Status gate: only a 3xx response's Location counts
+			// toward a family hit or candidate anchor (browsers do
+			// not navigate on a 200 + Location). This restores the
+			// pre-corroboration pack's 300<=status<400 requirement.
+			if status < 300 || status >= 400 {
+				continue
 			}
 			cls := classifyRedirectLocation(loc, targetHost, sentinel)
 			if cls == locSentinel {
@@ -191,7 +213,7 @@ func (s *Scanner) Run(ctx context.Context, sc *scanner.ScanContext) (result scan
 			continue
 		}
 		if anchor != nil {
-			findings = append(findings, candidateRedirectFinding(sc, t, param, sentinel, bStatus, bClass, cStatus, cClass, controlValue, *anchor, len(familyHits)))
+			findings = append(findings, candidateRedirectFinding(sc, t, param, sentinel, bAttempted, bStatus, bClass, cAttempted, cStatus, cClass, controlValue, *anchor, len(familyHits)))
 			continue
 		}
 		if budgetExhausted {
@@ -201,8 +223,14 @@ func (s *Scanner) Run(ctx context.Context, sc *scanner.ScanContext) (result scan
 		// before (script schemes must never survive into Location).
 		for _, p := range dangerPayloads {
 			status, loc, attempted := noFollow(withParam(t.URL, param, p.payload))
-			if !attempted || status == 0 {
+			if !attempted {
 				break
+			}
+			if status == 0 {
+				// Transport failure: skip this payload, keep trying
+				// the next one (the pre-change pack's semantics;
+				// each attempt was already charged).
+				continue
 			}
 			ll := strings.ToLower(loc)
 			if strings.Contains(ll, "javascript:") || strings.Contains(ll, "data:text") {
@@ -366,10 +394,15 @@ func confirmedRedirectFinding(sc *scanner.ScanContext, t target, param, sentinel
 // Medium); the tier is capped at Medium/Medium so single-signal
 // evidence never drives the grade on its own. Evidence records which
 // corroboration legs held and which did not.
-func candidateRedirectFinding(sc *scanner.ScanContext, t target, param, sentinel string, bStatus int, bClass redirectLocationClass, cStatus int, cClass redirectLocationClass, controlValue string, anchor redirectHit, distinctFamilies int) models.Finding {
+func candidateRedirectFinding(sc *scanner.ScanContext, t target, param, sentinel string, bAttempted bool, bStatus int, bClass redirectLocationClass, cAttempted bool, cStatus int, cClass redirectLocationClass, controlValue string, anchor redirectHit, distinctFamilies int) models.Finding {
 	reason := fmt.Sprintf("%d distinct variant family(ies) to sentinel", distinctFamilies)
-	if cClass == locSentinel {
+	if !cAttempted {
+		reason += "; control not attempted (no response received)"
+	} else if cClass == locSentinel {
 		reason += "; control redirected to sentinel (control failed)"
+	}
+	if !bAttempted {
+		reason += "; baseline not attempted (no response received)"
 	}
 	switch bClass {
 	case locExternal, locSentinel, locInvalid, locOtherScheme:

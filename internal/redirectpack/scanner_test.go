@@ -312,6 +312,88 @@ func TestRedirectpackExhaustionKeepsEarnedConfirmation(t *testing.T) {
 	}
 }
 
+// TestRedirectpackNon3xxLocationIgnored: a 200 response carrying a
+// sentinel Location must not count toward any family hit or
+// candidate anchor (browsers do not navigate on 200 + Location).
+// The sink answers 200+Location for every sentinel-bearing value
+// (absolute, scheme-relative, allowlist, …), 302 only for the "/"
+// baseline, 400 otherwise — so no open-redirect finding of any tier
+// may be emitted for this parameter.
+func TestRedirectpackNon3xxLocationIgnored(t *testing.T) {
+	var hits int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt64(&hits, 1)
+		v := r.URL.Query().Get("next")
+		switch {
+		case v == "/":
+			redirectTo(w, v)
+		case strings.Contains(v, "external.invalid"):
+			w.Header().Set("Location", v)
+			w.WriteHeader(200)
+			_, _ = w.Write([]byte("ok"))
+		default:
+			w.WriteHeader(400)
+		}
+	}))
+	defer srv.Close()
+
+	res, charged, _ := runRedirectpack(t, srv, 1000)
+	if len(res.Findings) != 0 {
+		t.Fatalf("200+Location sentinel must produce no finding, got %+v", res.Findings)
+	}
+	if charged != hits {
+		t.Fatalf("parity: hits=%d ledger=%d", hits, charged)
+	}
+	// baseline + control + 12 variants (all 200, ignored) + 3 danger
+	// probes (400s) = the full worst case, still nothing.
+	if hits != redirectRequestsPerParam {
+		t.Fatalf("hits = %d, want %d", hits, redirectRequestsPerParam)
+	}
+}
+
+// TestRedirectpackControlTransportFailure: when the control request
+// gets no response at all (connection hijacked and closed), the
+// control leg is unattempted and confirmation is blocked even
+// though two families otherwise land on the sentinel — candidate at
+// most. (The predicate matrix covers attempted=false directly; this
+// exercises the received-response rule end to end.)
+func TestRedirectpackControlTransportFailure(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		v := r.URL.Query().Get("next")
+		if strings.HasPrefix(v, "%252f") {
+			// The encoded control is the only probe value with this
+			// prefix: kill the connection without a response.
+			if hj, ok := w.(http.Hijacker); ok {
+				if conn, _, err := hj.Hijack(); err == nil {
+					_ = conn.Close()
+				}
+			}
+			return
+		}
+		if v == "" {
+			w.WriteHeader(400)
+			return
+		}
+		redirectTo(w, v)
+	}))
+	defer srv.Close()
+
+	res, _, _ := runRedirectpack(t, srv, 1000)
+	if len(res.Findings) != 1 {
+		t.Fatalf("findings = %d, want 1 candidate: %+v", len(res.Findings), res.Findings)
+	}
+	f := res.Findings[0]
+	if strings.Contains(f.Title, "confirmed") {
+		t.Fatalf("failed control must not confirm, got %q", f.Title)
+	}
+	if f.Severity != models.SeverityMedium || f.Confidence != models.ConfidenceMedium {
+		t.Fatalf("candidate tier must be Medium/Medium, got %s/%s", f.Severity, f.Confidence)
+	}
+	if !strings.Contains(f.Evidence.Observed, "control not attempted") {
+		t.Fatalf("evidence must record the unattempted control: %q", f.Evidence.Observed)
+	}
+}
+
 func TestPickTargetsRankingAndDedup(t *testing.T) {
 	sc := &scanner.ScanContext{
 		Target: &scanner.ValidatedTarget{Raw: "http://127.0.0.1:8901", Host: "127.0.0.1"},

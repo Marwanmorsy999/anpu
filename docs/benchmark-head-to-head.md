@@ -1018,3 +1018,23 @@ open-redirect engine-note prose outside them.
 - Tier honesty: only the 5-run advanced results above are
   claim-grade for the new signals. The safe check was a single run
   (indicative), and no ultra run was measured for this section.
+
+**Fix-round addendum (2026-12-10).** Review found the variant loop
+classified `Location` with no status check, so a 200 response
+carrying a sentinel `Location` could count toward a family hit or
+candidate anchor — the code did not match the "only the initial 3xx
+Location is classified" limit above. The status gate is restored:
+only `300 <= status < 400` classifications count (the
+pre-corroboration pack's rule); non-3xx Locations are ignored for
+anchor/family purposes (danger-scheme handling is unchanged: the
+old pack had no status-range gate there, and its
+transport-failure-skip `continue` semantics are likewise restored).
+The baseline and control legs now also require a received response
+(`status > 0`); a transport failure leaves the leg unattempted and
+caps the parameter at candidate. New HTTP tests cover both (200 +
+sentinel Location sink → no finding at all; control connection
+killed → candidate, not confirmed). Fixture endpoints all answer
+302, so a targeted advanced scan still emits exactly the four
+confirmed findings at `/go`, `/go-backslash`, `/go-encoded`, and
+`/go-allowlist`; the 5-run claim above is unaffected (every
+corroborating response in those runs was already 3xx).

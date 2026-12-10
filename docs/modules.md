@@ -28,8 +28,8 @@ Total packages: **110**. Stage entries in the `buildPipeline` literal: **99**, m
 | Indirectly wired support packages | 21 |
 | DEAD / unwired packages | 0 |
 | Support (`n/a (support)` evidence) | 21 |
-| Evidence: confirmed | 19 |
-| Evidence: confirmed* (mixed; highest tier confirmed) | 21 |
+| Evidence: confirmed | 18 |
+| Evidence: confirmed* (mixed; highest tier confirmed) | 22 |
 | Evidence: capped | 49 |
 | Stages with a declared pipeline budget (Cap column) | 42 |
 
@@ -170,7 +170,7 @@ Total packages: **110**. Stage entries in the `buildPipeline` literal: **99**, m
 | `internal/lfipack` | Active injection & differentials | advanced, ultra | off | capped | stage + module | 20 |
 | `internal/nosqlexpand` | Active injection & differentials | advanced, ultra | off | capped | stage + module | 18 |
 | `internal/ppollute` | Active injection & differentials | advanced, ultra | off | capped | stage + module | 6 |
-| `internal/redirectpack` | Active injection & differentials | advanced, ultra | off | confirmed | stage + module | 22 |
+| `internal/redirectpack` | Active injection & differentials | advanced, ultra | off | confirmed* | stage + module | 102 |
 | `internal/sstiexpand` | Active injection & differentials | advanced, ultra | off | capped | stage + module | 24 |
 | `internal/timeoracle` | Active injection & differentials | advanced, ultra | off | capped | stage + module | 11 |
 | `internal/verbtamper` | Active injection & differentials | advanced, ultra | off | capped | stage + module | 21 |

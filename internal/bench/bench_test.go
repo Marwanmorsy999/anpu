@@ -24,14 +24,16 @@ func TestLoadShippedGroundTruth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(gt.Signals) != 8 {
-		t.Fatalf("expected 8 signals, got %d", len(gt.Signals))
+	// 8 pre-existing signals + 3 open-redirect variant families
+	// (backslash / encoding / allowlist, 2026-12-10) = 11.
+	if len(gt.Signals) != 11 {
+		t.Fatalf("expected 11 signals, got %d", len(gt.Signals))
 	}
 	ids := map[string]bool{}
 	for _, s := range gt.Signals {
 		ids[s.ID] = true
 	}
-	for _, want := range []string{"weak-headers", "exposed-env", "backup-zip", "reflected-xss", "reflected-xss-attr", "reflected-xss-js", "reflected-xss-url", "open-redirect"} {
+	for _, want := range []string{"weak-headers", "exposed-env", "backup-zip", "reflected-xss", "reflected-xss-attr", "reflected-xss-js", "reflected-xss-url", "open-redirect", "open-redirect-backslash", "open-redirect-encoding", "open-redirect-allowlist"} {
 		if !ids[want] {
 			t.Fatalf("missing signal %q", want)
 		}

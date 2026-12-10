@@ -788,3 +788,233 @@ unchanged (no escape sequences in fixture pages): targeted
 fixed-binary scan this round again emitted exactly the four
 High/High confirmed findings with zero dalfox payloads under
 safe; the 5-run claim and gated table stand unchanged.
+
+## Open-redirect sharpening (2026-12-10)
+
+This section reports the open-redirect sharpening (P2 #2 from the
+detection head-to-head above): the `redirectpack` stage no longer
+emits its plain external-redirect finding as the top tier — it can
+emit a corroborated CONFIRMED finding. Only open-redirect changed;
+the dalfox/XSS code and the Active engine's `open-redirect` rule were
+not touched. All runs below were measured in this run against the
+`tests/bench` fixture extended from 8 to 11 signals (the sections
+above measured the earlier fixtures), on loopback only, with a
+temp-built binary (`GOTOOLCHAIN=go1.27.4` for the build; dropped for
+the scan invocations) in an isolated empty `GOPATH`/`GOBIN`/
+`ANPU_HOME` environment (no external tool binaries reachable, so the
+embedded/native paths were the executions under test). Raw artifacts
+were kept in a temporary directory outside the repository; the
+fixture was terminated after the runs.
+
+### Audit of the pre-change stage
+
+`internal/redirectpack` (stage `RedirectPack`, budget 22) probed at
+most 2 parameterized URLs with a fixed 10-payload pack against one
+parameter and emitted a Medium/High finding ("Open redirect via …")
+on the first 3xx whose `Location` looked external, against a fixed
+`evil.example` host. There was no baseline, no control, and no
+corroboration requirement, and target selection took the first
+parameterized endpoints in discovery order. The Active engine's
+separate `open-redirect` rule (canary-substring check, Medium/High)
+is unchanged by this work.
+
+### Corroboration contract
+
+A CONFIRMED finding (High/High, no needs-review bundle — the
+`confirmedForGrade` tier) requires, for one parameter
+(`redirectCorroborated` in `internal/redirectpack/redirect_classify.go`,
+mirroring the dalfox predicate shape):
+
+- **Baseline**: a benign internal value (`/`) was actually requested
+  and its Location class is internal (none / relative-path /
+  same-host / subdomain-of-target). A baseline that already redirects
+  off-site blocks confirmation (the parameter does not control an
+  internal target).
+- **Control**: an encoded/neutralized sentinel reference
+  (`%252f%252f<sentinel>/anpu` — double-percent-encoded slashes in
+  the parameter value) was actually requested and its Location does
+  NOT classify as the sentinel host. On a single-decoding sink it
+  reflects as an encoded relative path; on a double-decoding sink
+  (transport decode + one app decode) it still lands encoded; a
+  deeper-decoding sink turns it into `//<sentinel>` and the control
+  correctly fails, blocking confirmation.
+- **Second signal**: at least two DISTINCT variant families redirect
+  to the sentinel host for the same parameter. Evidence names the
+  baseline class, the control class, and every family counted.
+
+Anything weaker — a single sentinel family, a plain external-other
+redirect, a failed/missing control, an off-site baseline — stays a
+candidate with the pre-corroboration title ("Open redirect via …")
+and shape, tier capped at Medium/Medium so single-signal evidence
+never drives the grade. Dangerous-scheme (`javascript:`/`data:`)
+survival keeps its pre-existing High finding and is probed only when
+no external redirect was observed (the old payload-order precedence).
+The sentinel is a per-run unique `anpu-<nonce>.external.invalid`
+host; probes are no-follow (`GetNoRedirect`) — the first Location is
+the oracle and the sentinel is never resolved or fetched.
+
+**Variant families** (12 probes; backslash and encoding sub-forms
+share one family key each because they rely on a single mechanism,
+while absolute vs scheme-relative — and their userinfo counterparts —
+are distinct families because redirectors branch on scheme handling):
+
+| Family | Probes | Browser-semantics basis |
+| --- | --- | --- |
+| absolute | `https://<S>/…`, `https:<S>/…` | WHATWG special-scheme parsing skips all slashes after the scheme ("special authority ignore slashes"), so `https:<S>` also yields host `<S>` |
+| scheme-relative | `//<S>/…` | network-path reference against an http(s) base inherits the scheme, host is `<S>` |
+| triple-slash | `///<S>/…` | same ignore-all-slashes authority state collapses extra slashes to the host |
+| backslash | `\\<S>/…`, `/\<S>/…`, `https:\\<S>/…`, `https:/\<S>/…` | for special schemes a backslash is a slash in the authority (WHATWG URL parser) |
+| encoding | `%2f%2f<S>/…` (double-encoded), `/\t/<S>/…` (literal tab) | double-decode sinks decode the first form to `//<S>`; the URL parser removes all ASCII tab/LF/CR before parsing, so `/\t/<S>` parses as `//<S>` |
+| allowlist-absolute | `https://<ownHost>@<S>/…` | real URL parsing takes the host after the last `@`: `<S>`; naive prefix/authority-substring allowlist checks see the own host |
+| allowlist-scheme-relative | `//<ownHost>@<S>/…` | same userinfo semantics without an explicit scheme |
+
+Dropped rather than fabricated: `https://<ownHost>%09@<S>/…` (a
+percent-encoded tab is userinfo data, not a literal tab the URL
+parser strips — it adds nothing over the plain userinfo form) and the
+old pack's `https://target.example.evil.example/…` prefix probe (its
+host never equals a scanner-controlled sentinel, so it could never
+confirm; replaced by the own-host userinfo forms).
+
+**Location classification** (`classifyRedirectLocation`): none,
+relative-path, same-host, subdomain-of-target, external-sentinel
+(exact sentinel hostname match — ports stripped, so `<S>:8443` still
+counts; fragments never contribute host text), external-other,
+invalid, other-scheme. Normalization is the documented WHATWG subset
+above (tab/LF/CR removal, C0/space trim, backslash→slash for
+special-scheme contexts only, ignore-slashes authority extraction,
+real `net/url` host parse for userinfo/port/fragment). Confirmation
+requires the exact sentinel host; subdomain/external-other never
+confirm.
+
+**Budget**: 102 = 6 targets (`redirectMaxTargets`) × 1 param/target
+× 17 requests/param (baseline + control + 12 variants + 3 danger
+probes, the last only when nothing external was observed). Targets
+are ranked deterministically (redirect-ish parameter priority, then
+parameter name, then URL; deduplicated by path+parameter) — beyond
+the cap (and beyond the first parameter per target, as before) a
+pack-level bias exists and is documented in the package comment; the
+Active engine still tests every parameter vector. Profile gating is
+unchanged: advanced/ultra only, zero new safe requests or findings.
+
+### New fixture signals and 5-run results
+
+Three new planted variants in `tests/bench/server.py`, each behaving
+like a plausible vulnerable redirector with no scanner-specific
+special-casing:
+
+- `/go-backslash?target=` reflects the value **raw** into `Location`
+  (the fixture does not normalize; scanner-side browser-equivalent
+  classification is what resolves backslash/tab forms to the
+  sentinel).
+- `/go-encoded?next=` decodes the parameter **twice** in total
+  (framework `parse_qs` once + one manual `unquote`) before placing
+  it in `Location`, gated to http(s)/scheme-relative results — the
+  classic double-decode sink. The scanner's double-encoded control
+  stays an encoded relative path here (third encoding layer), so the
+  control genuinely controls on this endpoint.
+- `/go-allowlist?dest=` implements ONE clearly-documented flawed
+  check: extract the authority substring (after `://`, or after a
+  leading `//`, up to the first `/`) and allow the redirect verbatim
+  iff that substring **contains** the app's own host (this fixture's
+  `127.0.0.1`); otherwise redirect to `/`. The own-host userinfo
+  forms pass the check and land on the sentinel host under correct
+  parsing.
+
+Matching `ground-truth.yml` signals `open-redirect-backslash`,
+`open-redirect-encoding`, and `open-redirect-allowlist` require a
+title containing "Open redirect confirmed" at their distinct paths,
+so they measure the redirectpack corroborated path specifically (the
+Active rule's pre-corroboration title cannot satisfy them). The
+pre-existing `open-redirect` signal keeps its broad `redirect` title
+rule unchanged: it still matches the confirmed title as a substring,
+and tightening it would be a semantics change to an existing signal
+for no measurement gain (documented in the ground-truth file).
+
+Advanced profile, 5 runs in one bench invocation — this is the
+**claim-grade tier for the new signals** (the single safe run below
+is indicative only):
+
+| Signal | Advanced verdict | Hits |
+| --- | --- | --- |
+| `open-redirect-backslash` (new) | HIT / ok | 5/5 |
+| `open-redirect-encoding` (new) | HIT / ok | 5/5 |
+| `open-redirect-allowlist` (new) | HIT / ok | 5/5 |
+| `open-redirect` (pre-existing) | HIT / ok | 5/5 |
+
+Regression on all eight pre-existing signals in the same 5 runs:
+`weak-headers`, `exposed-env`, `backup-zip`, `reflected-xss`,
+`reflected-xss-attr`, `reflected-xss-js`, `reflected-xss-url`, and
+`open-redirect` all HIT in 5/5 runs (verdict `ok`); findings were
+stable at 58 per run (27 confirmed / 31 unconfirmed, 44 unmatched)
+and bench-record durations were 535.3–556.1 s. Matched confirmed
+titles include e.g. "Open redirect confirmed in parameter "target" at
+http://127.0.0.1:8901/go-backslash?target=…".
+
+Safe profile, 1 run (indicative only, never claim-grade):
+`weak-headers` HIT; the other ten signals MISS with verdict `ok`
+(miss-expected — the stage does not run on safe). 13 findings (10
+confirmed / 3 unconfirmed), duration 4.2 s, and zero
+sentinel-variant payload requests: verified separately in a
+safe-only bench run against a fresh access log (82 lines, 0
+containing the sentinel host; the only `/go*` lines were
+homepage-link discovery fetches), consistent with the stage being
+disabled on safe (profile-gating test).
+
+### Request deltas
+
+The fixture access log for the 5 advanced runs plus the 1 safe run
+totals 12,161 lines including the readiness probe; no snapshot was
+taken between the two bench invocations, so no exact per-phase split
+is claimed beyond the unit-level parity accounting (httptest hits ==
+`Ledger.Count("RedirectPack")`; 14 charged requests for a raw
+reflecting parameter: baseline + control + 12 variants, danger
+probes skipped once corroborated). The increase over the
+Reflected-XSS section's 8,014 lines / ~1,603 per advanced run is not
+like-for-like: the fixture grew from 8 to 11 signals and the three
+new redirect endpoints attract probes from every active stage that
+tests their (now redirect-shaped) parameters, which is also why
+advanced durations grew from 183–225 s to 535–556 s per run. Within
+redirectpack itself the declared worst case rose from 22 to 102
+(arithmetic above); typical spend is bounded by the 6-target ranking
+cap.
+
+The gated `docs/benchmark.md` table was regenerated via
+`--refresh-docs` (runs=1, safe+advanced) for this change; the gated
+diff is confined to the provenance line, the three new signal rows,
+and the regenerated findings counts between the markers, plus the
+open-redirect engine-note prose outside them.
+
+### Limits
+
+- Sentinel-host oracle: confirmation requires the exact per-run
+  sentinel hostname. Subdomain-of-target and external-other redirects
+  never confirm (candidate at most). A redirector that rewrites the
+  host (e.g. appends its own suffix) is therefore candidate-only by
+  design.
+- Allowlist scope: the scanner cannot know arbitrary third-party
+  allowlist names. Coverage is the own-host-derived userinfo forms
+  plus the generic external forms; no universal allowlist bypass is
+  claimed.
+- First-Location-only: only the initial 3xx `Location` is classified.
+  Redirects are never followed (the sentinel must never be
+  resolved), and meta-refresh/JS redirect surfaces are not in this
+  stage's scope (unchanged from before).
+- Normalization subset: tab/LF/CR removal, C0 trim, backslash→slash
+  for special schemes, and ignore-slashes authority handling are
+  modelled; hostname percent-decoding is not (a percent-encoded
+  sentinel hostname in Location classifies external-other, i.e.
+  candidate at most — a recall limit, never a fabricated
+  confirmation). Non-special schemes are not backslash-normalized.
+- Control depth: the encoded control assumes sinks decode at most
+  twice in total (transport + app). Deeper-decoding sinks fail the
+  control and stay candidates.
+- Caps: one parameter per target and six ranked targets per scan for
+  this pack (documented bias above); other engines still test the
+  remaining surface.
+- Loopback stdlib fixture: payloads are proven by Location
+  classification under modelled browser URL semantics, not by
+  executing a browser; there is no TLS, WAF, auth, or rate-limiting.
+  Detection here does not generalize beyond these signals.
+- Tier honesty: only the 5-run advanced results above are
+  claim-grade for the new signals. The safe check was a single run
+  (indicative), and no ultra run was measured for this section.

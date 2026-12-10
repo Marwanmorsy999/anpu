@@ -129,7 +129,54 @@ signals:
     match:
       # Case-insensitive. In calibration the hits came from redirectpack
       # ("Open redirect confirmed"), not the active open-redirect rule.
+      # The rule is deliberately kept broad/generic: it still matches
+      # the corroborated confirmed title ("Open redirect confirmed in
+      # parameter …" contains "redirect"), so tightening it to require
+      # the confirmed tier here would be a semantics change to a
+      # pre-existing signal for no measurement gain — the three
+      # signals below carry the confirmed-tier requirement.
       title_contains: redirect
+    profiles:
+      safe: miss-expected
+      advanced: hit
+
+  # New open-redirect families (2026-12-10): the title rule requires
+  # a CONFIRMED redirectpack finding (internal baseline + encoded
+  # control clean + >=2 distinct variant families to the sentinel
+  # host), not any redirect-titled finding: the Active engine's
+  # open-redirect rule also fires on some of these paths with its
+  # pre-corroboration title ("Open redirect in parameter …"), and it
+  # must not satisfy these signals. They therefore measure the
+  # redirectpack corroborated path specifically. Each path plants a
+  # distinct decoding/checking behavior (raw backslash reflection /
+  # double decode / flawed own-host authority substring check — see
+  # server.py). Distinctness granularity: absolute vs scheme-relative
+  # (and their allowlist-userinfo counterparts) count as distinct
+  # families because redirectors branch on scheme handling; the
+  # backslash and encoding sub-forms each share one family key.
+  - id: open-redirect-backslash
+    description: /go-backslash?target= reflects the value raw into Location; backslash forms classify to the sentinel host under browser normalization (expect confirmed open redirect).
+    path: /go-backslash
+    match:
+      title_contains: Open redirect confirmed
+    profiles:
+      safe: miss-expected
+      advanced: hit
+
+  - id: open-redirect-encoding
+    description: /go-encoded?next= decodes twice before placing the value in Location; double-encoded scheme-relative reaches the sentinel host (expect confirmed open redirect).
+    path: /go-encoded
+    match:
+      title_contains: Open redirect confirmed
+    profiles:
+      safe: miss-expected
+      advanced: hit
+
+  - id: open-redirect-allowlist
+    description: /go-allowlist?dest= allows verbatim when the authority substring contains the own host; userinfo forms land on the sentinel host (expect confirmed open redirect).
+    path: /go-allowlist
+    match:
+      title_contains: Open redirect confirmed
     profiles:
       safe: miss-expected
       advanced: hit

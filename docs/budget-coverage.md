@@ -31,7 +31,7 @@ Generated offline; generator script not committed.
 | `SSTIExpand` (sstiexpand) | 24 | yes |
 | `NoSQLExpand` (nosqlexpand) | 18 | yes |
 | `H2Smuggle` (h2smuggle) | 5 | yes |
-| `RedirectPack` (redirectpack) | 22 | yes |
+| `RedirectPack` (redirectpack) | 102 | yes |
 | `LFIPack` (lfipack) | 20 | yes |
 | `CVEPack` (cvepack) | 3 | yes |
 | `CORSPlus` (corsplus) | 12 | yes |
@@ -52,3 +52,5 @@ Generated offline; generator script not committed.
 **Summary:** 42/42 stages have fixture-level parity tests.
 
 Dalfox note (2026-12-10): the stage previously declared no `Stage.Budget` (surface-scaling, like Active). The cap is now the embedded corroboration worst case on advanced — 10 targets (`dalfoxMaxTargets`) × 3 params/target (`dalfoxMaxParamsPerTarget`) × 6 requests/param (baseline + primary/second/variant/double-encoded probes + encoded control) = 180. The mined-param path is bounded lower (6 spray + 6 pages × 3 params × 5 probes ≤ 96). External-binary dalfox requests are issued by the binary itself and are not ledger-counted; only embedded-fallback client requests are charged. Two bounds to know: (a) the 3-param cap takes the alphabetically first parameter names (sorted), so on URLs with more than three parameters the embedded fallback does not test later names (the Active engine still tests every parameter vector individually); (b) ultra targets up to 25 URLs (`dalfoxMaxTargets` ultra/deep; the `deep` alias normalizes to ultra) but the same flat 180 cap binds first on multi-parameter surfaces — single-parameter targets fit (25 × 6 = 150), heavier surfaces stop at the cap with a budget warning (warn-and-skip, completed findings preserved).
+
+RedirectPack note (2026-12-10): the cap rises 22 → 102 for the corroboration worst case — 6 targets (`redirectMaxTargets`, ranked by redirect-ish parameter priority then URL, deduplicated by path+parameter) × 1 param/target × 17 requests/param (1 baseline + 1 encoded control + 12 sentinel variants + 3 danger-scheme probes, the last only when no external redirect was observed). Previously the cap was 2 targets × a 10-payload pack (+ slack) = 22 with no baseline/control legs. Typical per-parameter spend is lower: danger probes are skipped once an external redirect is observed, and the allowlist-userinfo variants are omitted when the target host is unknown (10 variants then). Exhaustion warns and skips; a confirmation already earned (clean control + ≥2 families) is preserved, a confirmation without the control leg is never emitted.

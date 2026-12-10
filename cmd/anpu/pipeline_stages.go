@@ -240,7 +240,11 @@ func buildPipeline(client *anpuhttp.Client, modules models.ModuleConfig, authzCt
 			{Label: "NoSQLExpand", Budget: 18, Enabled: modules.NoSQLExpand, Scanner: nosqlexpand.New(client), SkipReason: "safe profile is passive — use --profile advanced"},
 			{Label: "H2Smuggle", Budget: 5, Enabled: modules.H2Smuggle, Scanner: h2smuggle.New(client), SkipReason: "safe profile is passive — use --profile advanced"},
 			{Label: "H2FP", Enabled: modules.H2FP, Scanner: h2fp.New(client)},
-			{Label: "RedirectPack", Budget: 22, Enabled: modules.RedirectPack, Scanner: redirectpack.New(client), SkipReason: "safe profile is passive — use --profile advanced"},
+			// Budget 102 = corroboration worst case: 6 targets
+			// (redirectMaxTargets) x 17 requests per param (baseline +
+			// encoded control + 12 variants + 3 danger probes).
+			// Previously 22 (2 targets x 10-payload pack + slack).
+			{Label: "RedirectPack", Budget: 102, Enabled: modules.RedirectPack, Scanner: redirectpack.New(client), SkipReason: "safe profile is passive — use --profile advanced"},
 			{Label: "LFIPack", Budget: 20, Enabled: modules.LFIPack, Scanner: lfipack.New(client), SkipReason: "safe profile is passive — use --profile advanced"},
 			{Label: "CVEPack", Budget: 3, Enabled: modules.CVEPack, Scanner: cvepack.New(client), SkipReason: "safe profile is passive — use --profile advanced"},
 			{Label: "CORSPlus", Budget: 12, Enabled: modules.CORSPlus, Scanner: corsplus.New(client), SkipReason: "safe profile is passive — use --profile advanced"},

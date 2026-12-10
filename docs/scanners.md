@@ -81,7 +81,7 @@ ANPU combines built-in analyzers with an optional Nuclei integration. The scanne
 | NoSQLExpand | Operator differential, no extraction | Advanced/Ultra | ≤18 GETs | No |
 | H2Smuggle | H2 desync safe-subset timing, adversarial-gated | Advanced/Ultra + adversarial | ≤5 reqs | No |
 | H2FP | H2 ALPN + H3 Alt-Svc fingerprint | All | ≤1 req | No |
-| RedirectPack | 10-payload pack, no-follow Location inspection | Advanced/Ultra | ≤22 GETs | No |
+| RedirectPack | Corroboration pack (baseline + encoded control + 12 sentinel variants incl. backslash/encoding/allowlist-userinfo), no-follow browser-equivalent Location classification | Advanced/Ultra | ≤102 GETs | No |
 | LFIPack | Traversal/wrapper pack, marker + differential | Advanced/Ultra | ≤20 GETs | No |
 | CVEPack | Version-signature mapping + inert Spring differential | Advanced/Ultra | ≤3 GETs | No |
 | CORSPlus | Null/evil/subdomain credentialed matrix | Advanced/Ultra | ≤12 GETs | No |
@@ -278,6 +278,7 @@ Severity/confidence below are what the engine emits today, verified against the 
 | `code-inject` | Arithmetic evaluated + baseline-subtracted → **Critical/Medium** † | Single reflected evaluation at Critical — review manually |
 | `path-traversal` | `/etc/passwd`/`win.ini` content marker → **High/High** | Marker required; no marker, no finding |
 | `open-redirect` | External `Location` observed, never followed → **Medium/High** | Same-site/subdomain echoes excluded (not CWE-601) |
+| `redirectpack` (corroboration pack) | Internal baseline (`/`) with internal Location class + encoded control NOT landing on the sentinel + ≥2 distinct variant families (absolute / scheme-relative / triple-slash / backslash / encoding / allowlist-userinfo) redirecting to the per-run sentinel host, Location classified with browser-equivalent normalization (tab/newline stripping, backslash→slash for special schemes, real host parse incl. userinfo/port/fragment) → **High/High confirmed** (title "Open redirect confirmed…") | Single-family sentinel redirect or other external redirect → **Medium/Medium candidate** (title "Open redirect via …" preserved from the pre-corroboration pack); failed/missing control or off-site baseline never confirms; same-host/subdomain echoes are not external |
 | `crlf` | Canary header appears in response → **Medium/High** | — |
 | `host-header` | Nonce reflected in body/`Location` → **High/High** | `Location` redirect = reset-poisoning path |
 | `cache-poison` | Clean re-request persists → **High/High** | **Medium/Medium** reflection-only candidate |

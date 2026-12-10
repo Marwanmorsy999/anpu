@@ -67,6 +67,15 @@
 //   - script-data: inside a <script> whose type is present and not
 //     JavaScript (application/json, importmap, text/plain, …), or in
 //     the opening tag attributes of a <script>/RCDATA/raw-text element.
+//   - script-double-escaped: inside script content after the HTML
+//     script-data double-escape sequence (`<!--` then a nested
+//     `<script>` opener) was entered before the marker. In that
+//     state a `</script>` only drops back to single-escaped — the
+//     element does not close there — so apparent body content after
+//     it is still inert script text. Script closes are honoured
+//     only per the escape state machine (dalfoxFindScriptClose):
+//     single-escape `<!--</script>` closes; double-escape closes
+//     only at a `</script>` seen in data/escaped state.
 //   - url-attribute-nonnav: URL-bearing attributes outside the
 //     navigational allowlist (<img src>, <script src>, <link href>,
 //     <iframe src>, <video src>, <blockquote cite>, <object data>, …).
@@ -109,28 +118,29 @@ import (
 // Reflection contexts returned by classifyDalfoxReflectionContext.
 // Confirmable kinds are listed first; candidate-only kinds follow.
 const (
-	dalfoxCtxElement      = "element-content"
-	dalfoxCtxAttrDouble   = "attribute-double"
-	dalfoxCtxAttrSingle   = "attribute-single"
-	dalfoxCtxAttrUnquoted = "attribute-unquoted"
-	dalfoxCtxURLDouble    = "url-attribute-double"
-	dalfoxCtxURLSingle    = "url-attribute-single"
-	dalfoxCtxURLUnquoted  = "url-attribute-unquoted"
-	dalfoxCtxJSDouble     = "js-string-double"
-	dalfoxCtxJSSingle     = "js-string-single"
-	dalfoxCtxJSBacktick   = "js-string-backtick"
-	dalfoxCtxScript       = "script"
-	dalfoxCtxRCDATA       = "rcdata"
-	dalfoxCtxRawText      = "rawtext"
-	dalfoxCtxScriptData   = "script-data"
-	dalfoxCtxURLNonNav    = "url-attribute-nonnav"
-	dalfoxCtxJSEvent      = "js-event-attribute"
-	dalfoxCtxTemplate     = "template-content"
-	dalfoxCtxSelect       = "select"
-	dalfoxCtxFrameset     = "frameset"
-	dalfoxCtxComment      = "html-comment"
-	dalfoxCtxTag          = "tag"
-	dalfoxCtxUnknown      = "unknown"
+	dalfoxCtxElement             = "element-content"
+	dalfoxCtxAttrDouble          = "attribute-double"
+	dalfoxCtxAttrSingle          = "attribute-single"
+	dalfoxCtxAttrUnquoted        = "attribute-unquoted"
+	dalfoxCtxURLDouble           = "url-attribute-double"
+	dalfoxCtxURLSingle           = "url-attribute-single"
+	dalfoxCtxURLUnquoted         = "url-attribute-unquoted"
+	dalfoxCtxJSDouble            = "js-string-double"
+	dalfoxCtxJSSingle            = "js-string-single"
+	dalfoxCtxJSBacktick          = "js-string-backtick"
+	dalfoxCtxScript              = "script"
+	dalfoxCtxRCDATA              = "rcdata"
+	dalfoxCtxRawText             = "rawtext"
+	dalfoxCtxScriptData          = "script-data"
+	dalfoxCtxScriptDoubleEscaped = "script-double-escaped"
+	dalfoxCtxURLNonNav           = "url-attribute-nonnav"
+	dalfoxCtxJSEvent             = "js-event-attribute"
+	dalfoxCtxTemplate            = "template-content"
+	dalfoxCtxSelect              = "select"
+	dalfoxCtxFrameset            = "frameset"
+	dalfoxCtxComment             = "html-comment"
+	dalfoxCtxTag                 = "tag"
+	dalfoxCtxUnknown             = "unknown"
 )
 
 // dalfoxMaxParamsPerTarget bounds embedded-fallback parameters tested
@@ -399,9 +409,94 @@ func dalfoxScriptTypeIsJS(attrs map[string]string) bool {
 	return false
 }
 
+// dalfoxFindScriptClose scans script-data content starting at
+// contentStart (just past a <script…> opener's '>') with the HTML
+// tokenizer's escape states, over already-lowercased text:
+//
+//   - data: "<!--" enters escaped; an appropriate </script end tag
+//     is a genuine close.
+//   - escaped: a <script start tag enters double-escaped; an
+//     appropriate </script end tag is a genuine close (a lone
+//     "<!--</script>" DOES close); "<!--" stays escaped.
+//   - double-escaped: an appropriate </script end tag drops back to
+//     escaped — it is NOT a close; <script stays double-escaped.
+//
+// Tag recognition requires a delimiter (whitespace, '/', '>', or EOF)
+// after the name, so <scriptx is not an opener. Inner <script start
+// tags and double-escape </script end tags are skipped quote-aware
+// via parseDalfoxTag. Returns the genuine close tag's index, or -1
+// when the prefix ends first (EOF), plus whether double-escaped
+// state was entered before the close/EOF. Every </script> search in
+// this package goes through here; dalfoxFindCloseTag is only for
+// non-script elements, which have no escape states.
+func dalfoxFindScriptClose(s string, contentStart int) (closePos int, doubleEscaped bool) {
+	const (
+		stData = iota
+		stEscaped
+		stDoubleEscaped
+	)
+	state := stData
+	tagAt := func(i int, prefix string) bool {
+		if !strings.HasPrefix(s[i:], prefix) {
+			return false
+		}
+		after := i + len(prefix)
+		return after >= len(s) || dalfoxIsSpace(s[after]) || s[after] == '/' || s[after] == '>'
+	}
+	skipTag := func(i int) (int, bool) {
+		tag := parseDalfoxTag(s, i)
+		if !tag.terminated {
+			return 0, false
+		}
+		return tag.end, true
+	}
+	for i := contentStart; i < len(s); {
+		if s[i] != '<' {
+			i++
+			continue
+		}
+		if strings.HasPrefix(s[i:], "<!--") {
+			if state == stData {
+				state = stEscaped
+			}
+			i += 4
+			continue
+		}
+		if tagAt(i, "</script") {
+			switch state {
+			case stDoubleEscaped:
+				// Drops back to escaped; NOT a close.
+				state = stEscaped
+				next, ok := skipTag(i)
+				if !ok {
+					return -1, doubleEscaped
+				}
+				i = next
+			default:
+				return i, doubleEscaped
+			}
+			continue
+		}
+		if tagAt(i, "<script") && state != stData {
+			state = stDoubleEscaped
+			doubleEscaped = true
+			next, ok := skipTag(i)
+			if !ok {
+				return -1, doubleEscaped
+			}
+			i = next
+			continue
+		}
+		i++
+	}
+	return -1, doubleEscaped
+}
+
 // dalfoxFindCloseTag returns the index of a plausible "</name" close
 // tag at or after from, requiring a name boundary (whitespace, '/',
-// '>', or end of the prefix) after the name; -1 when none.
+// '>', or end of the prefix) after the name; -1 when none. For
+// NON-script elements only — script closes must go through
+// dalfoxFindScriptClose (escape states).
 func dalfoxFindCloseTag(s string, from int, name string) int {
 	needle := "</" + name
 	for off := 0; ; {
@@ -439,7 +534,15 @@ func dalfoxScanRawText(before string, contentStart int, name, kind string) (ctx 
 // ok=false means the marker sits inside that element or its close
 // tag (the caller treats the whole container as candidate-only).
 func dalfoxSkipRawContent(before string, contentStart int, name string) (next int, ok bool) {
-	closePos := dalfoxFindCloseTag(before, contentStart, name)
+	var closePos int
+	if name == "script" {
+		// Genuine close only, per the escape state machine: a
+		// </script> seen while double-escaped does not end the
+		// element and must not expose container content early.
+		closePos, _ = dalfoxFindScriptClose(before, contentStart)
+	} else {
+		closePos = dalfoxFindCloseTag(before, contentStart, name)
+	}
 	if closePos < 0 {
 		return 0, false
 	}
@@ -747,10 +850,16 @@ func classifyDalfoxReflectionContext(bodyLower, markerLower string) string {
 			i = next
 		case tag.name == "script":
 			contentStart := tag.end
-			closePos := dalfoxFindCloseTag(before, contentStart, "script")
+			closePos, doubleEscaped := dalfoxFindScriptClose(before, contentStart)
 			if closePos < 0 {
 				if !dalfoxScriptTypeIsJS(tag.attrs) {
 					return dalfoxCtxScriptData
+				}
+				if doubleEscaped {
+					// Double-escape entered before the marker:
+					// apparent closes were only state drops, the
+					// payload sits in (inert) script text.
+					return dalfoxCtxScriptDoubleEscaped
 				}
 				if jsq := scanJSStringQuote(before[contentStart:]); jsq != 0 {
 					return dalfoxJSContextForQuote(jsq)

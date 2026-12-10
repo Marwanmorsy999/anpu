@@ -731,3 +731,23 @@ four High/High "Reflected XSS confirmed" findings for `/search`,
 `/xss-attr`, `/xss-js`, `/xss-url`, and a safe scan with zero
 dalfox payload requests in its access log. The 5-run claim and
 the gated `docs/benchmark.md` table stand unchanged.
+
+**Fourth fix-round addendum (2026-12-10).** A script-data
+double-escape path to fabricated confirmation is closed: all
+`</script>` searches now go through an HTML escape state machine
+(data/escaped/double-escaped), so in
+`<script><!--<script></script>…` the first `</script>` is only a
+drop back to single-escaped state — the element does not close
+there — and content the old first-close search exposed as body
+(`<p>MARKER</p>` after it, also inside template/frameset shapes)
+classifies candidate-only (`script-double-escaped` inside the
+script; the container kinds inside template/frameset/select).
+Single-escape still closes (`<!--</script>` is a genuine close and
+a body sink after it still confirms — positive-control test), as
+does a genuine close after a double-escape round trip; `<scriptx`
+is not an opener. No fixture page contains escape sequences (the
+`/xss-js` fixture is a plain script), classification paths for the
+four fixture contexts are unchanged, and the targeted fixed-binary
+scan this round again emitted exactly the four High/High
+confirmed findings with zero dalfox payloads under safe; the
+5-run claim and gated table stand unchanged.

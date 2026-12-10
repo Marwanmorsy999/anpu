@@ -36,15 +36,18 @@
 // to 400 bytes before the first marker occurrence with a quote-aware
 // tag scanner. CONFIRMABLE contexts (confirmation possible):
 //
-//   - element-content: entered body text with positive in-window
-//     evidence. On a fully scanned prefix (marker within the first
-//     400 bytes) reaching text mode is itself proof no opener is
-//     unclosed. On a TRUNCATED window only a <body>/<html> region
-//     entered in-window counts — a stray closed tag in-window (e.g.
-//     <b> inside a long <title>) is not body evidence, because any
-//     RCDATA/raw-text/script/template/select opener after that body
-//     region would itself be in-window and classify earlier, while
-//     an opener before the window cannot be ruled out otherwise.
+//   - element-content: entered body text on a FULLY SCANNED prefix
+//     (marker offset ≤ 400 bytes, so the scan starts at the document
+//     start and reaching text mode proves no opener is unclosed).
+//     A TRUNCATED prefix (marker offset > 400 bytes) is ALWAYS
+//     unknown/candidate-only, without exception: suffix-only
+//     classification cannot distinguish real tags from lookalike text
+//     inside an opaque region (title/comment/script-data/attribute
+//     value/JS string/template/select/style/textarea) whose opener
+//     precedes the window, so NO in-window evidence — not <body>,
+//     not <html>, not any closed tag — can soundly promote a
+//     truncated reflection. (Recall limit on large pages: genuine
+//     reflections deep in a page stay candidates.)
 //   - attribute-{double,single,unquoted}: inside a generic attribute
 //     value, found by the in-tag scan in-window.
 //   - url-attribute-{double,single,unquoted}: ONLY the navigational
@@ -80,19 +83,19 @@
 //     elements' opening-tag attributes. In select insertion modes
 //     <svg>/<img> tokens are dropped; frameset content is frames only.
 //   - html-comment, tag (tag-name / between-attributes position), and
-//     unknown (marker absent, or window truncated with no in-window
-//     body-region evidence for element content).
+//     unknown (marker absent, or ANY truncated reflection: marker
+//     offset > 400 bytes — candidate-only without exception).
 //
 // Limits (documented, accepted): first marker occurrence only; no DOM
 // parsing, so SVG/MathML foreign content, CDATA, template literals
 // with ${} nesting, JS regex literals, and quotes inside JS
 // comments/regexes can misclassify *between* contexts; the design
 // rule that keeps that from fabricating confirmations is that every
-// confirmable result requires positive in-window evidence (a scanned
-// tag/attribute pair, a <body>/<html> region entered in-window for
-// truncated element content, an in-window <script> opener with a
-// determined JS type), and everything else degrades to a
-// candidate-only kind or UNKNOWN.
+// confirmable result requires a fully scanned prefix (marker offset
+// ≤ 400 bytes) plus positive in-window evidence (a scanned
+// tag/attribute pair, an in-window <script> opener with a determined
+// JS type), and everything else degrades to a candidate-only kind
+// or UNKNOWN.
 package integrations
 
 import (
@@ -355,7 +358,7 @@ func dalfoxScriptTypeIsJS(attrs map[string]string) bool {
 	if !ok {
 		return true
 	}
-	v = strings.TrimSpace(v)
+	v = strings.ToLower(strings.TrimSpace(v))
 	if v == "" {
 		return true
 	}
@@ -454,8 +457,13 @@ func dalfoxSkipRawContent(before string, contentStart int, name string) (next in
 // resumes scanning at next. Nested script/RCDATA/raw-text/template
 // content is skipped properly so a "</select>" inside a script
 // string cannot prematurely exit the container; ambiguity always
-// resolves to done=true (candidate-only wins).
+// resolves to done=true (candidate-only wins). Frameset nesting is
+// depth-tracked (an inner </frameset> must not exit the outer
+// container). Select keeps first-close semantics deliberately: a
+// nested <select> start tag acts as </select> in the HTML parser,
+// so the first matching close is the parser's exit too.
 func dalfoxScanContainer(before string, contentStart int, name string) (next int, done bool) {
+	depth := 1
 	i := contentStart
 	for i < len(before) {
 		if before[i] != '<' {
@@ -483,10 +491,20 @@ func dalfoxScanContainer(before string, contentStart int, name string) (next int
 			return 0, true
 		}
 		if tag.closing && tag.name == name {
+			if name == "frameset" {
+				depth--
+				if depth == 0 {
+					return tag.end, false
+				}
+				i = tag.end
+				continue
+			}
 			return tag.end, false
 		}
 		if !tag.closing {
 			switch {
+			case tag.name == name && name == "frameset":
+				depth++
 			case tag.name == "plaintext":
 				return 0, true
 			case tag.name == "script" || dalfoxIsRCDATA(tag.name) || dalfoxIsRawText(tag.name):
@@ -662,22 +680,24 @@ func dalfoxInTagContext(tag dalfoxTagParse) string {
 
 // classifyDalfoxReflectionContext classifies where markerLower sits in
 // bodyLower (both must already be lowercased). It quote-aware scans
-// the up-to-400-byte prefix before the first marker occurrence and
-// returns a confirmable context only on positive in-window evidence
-// (see the file header for the full context table and limits).
+// the prefix before the first marker occurrence and returns a
+// confirmable context only on a fully scanned prefix (marker offset
+// ≤ 400 bytes) with positive in-window evidence (see the file header
+// for the full context table and limits). A truncated prefix
+// (offset > 400) is ALWAYS unknown: suffix-only classification
+// cannot distinguish real tags from text inside an opaque region
+// whose opener precedes the window, so no in-window evidence can
+// soundly promote it.
 func classifyDalfoxReflectionContext(bodyLower, markerLower string) string {
 	idx := strings.Index(bodyLower, markerLower)
 	if idx < 0 || markerLower == "" {
 		return dalfoxCtxUnknown
 	}
-	truncated := idx > 400
-	start := 0
-	if truncated {
-		start = idx - 400
+	if idx > 400 {
+		return dalfoxCtxUnknown
 	}
-	before := bodyLower[start:idx]
+	before := bodyLower[:idx]
 
-	sawBody := false
 	i := 0
 	for i < len(before) {
 		if before[i] != '<' {
@@ -708,9 +728,6 @@ func classifyDalfoxReflectionContext(bodyLower, markerLower string) string {
 		if tag.closing {
 			i = tag.end
 			continue
-		}
-		if tag.name == "body" || tag.name == "html" {
-			sawBody = true
 		}
 		switch {
 		case dalfoxIsRCDATA(tag.name):
@@ -768,20 +785,11 @@ func classifyDalfoxReflectionContext(bodyLower, markerLower string) string {
 		}
 	}
 
-	// Marker reached in text mode. Element-content confirmation needs
-	// positive in-window evidence. Fully scanned prefix (not
-	// truncated): reaching text mode proves no opener is unclosed.
-	// Truncated window: ONLY a <body>/<html> region entered in-window
-	// counts — any stray closed tag in-window (e.g. <b> inside a long
-	// <title>, script data island, comment, or attribute value whose
-	// opener fell outside the window) must not promote to element,
-	// because an opener outside the window cannot be ruled out,
-	// while any dangerous opener after an in-window <body> would
-	// itself be in-window and classify earlier. Otherwise UNKNOWN.
-	if !truncated || sawBody {
-		return dalfoxCtxElement
-	}
-	return dalfoxCtxUnknown
+	// Marker reached in text mode on a fully scanned prefix (the
+	// truncated case returned UNKNOWN above): reaching text mode
+	// after scanning from the document start proves no opener is
+	// unclosed, so this is element content.
+	return dalfoxCtxElement
 }
 
 // dalfoxProbe is one context-appropriate payload. Payload is sent as

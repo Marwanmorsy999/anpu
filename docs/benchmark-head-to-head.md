@@ -707,3 +707,27 @@ which all four contexts still emitted "Reflected XSS confirmed"
 (High/High), plus a safe-profile scan whose access log contains
 zero dalfox payload requests (Dalfox stage skipped on safe). The
 gated `docs/benchmark.md` table is unchanged this round.
+
+**Third fix-round addendum (2026-12-10).** Two residual paths
+closed. B1′ (superseding the truncated-window rule above): a
+truncated prefix (marker offset >400 bytes) is now **always**
+unknown/candidate-only with no exceptions — the previous
+in-window `<body>` promotion was unsound because a fake
+`<body>`/`<html>` inside a pre-window opaque region (long
+title/comment/JSON-script/attribute/JS-string/template/select/
+style/textarea) is locally indistinguishable from a real one, and
+the earlier "LongBody confirms" positive control is withdrawn
+(replaced by a stays-candidate regression test). This is a stated
+recall limit: genuine reflections deep in large pages stay
+candidates. B4: nested `<frameset>` depth is now tracked in the
+container scanner (an inner `</frameset>` no longer exits the
+outer container; select keeps first-close semantics, which matches
+the parser for nested `<select>`). The script-type check gained a
+defensive lowercase. Fixture classification paths are again
+unchanged (marker offsets 82/120/74/67 bytes — fully scanned; no
+containers in fixture pages): verified this round by a targeted
+advanced scan (`--only endpoints,dalfox`) still emitting exactly
+four High/High "Reflected XSS confirmed" findings for `/search`,
+`/xss-attr`, `/xss-js`, `/xss-url`, and a safe scan with zero
+dalfox payload requests in its access log. The 5-run claim and
+the gated `docs/benchmark.md` table stand unchanged.

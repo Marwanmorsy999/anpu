@@ -60,7 +60,9 @@ func TestClassifyDalfoxReflectionContext(t *testing.T) {
 		{"frameset-content", `<html><frameset><frame>MARKERx</frameset></html>`, dalfoxCtxFrameset},
 		{"after-select-body", `<html><body><select><option>1</option></select><p>MARKERx</p></body></html>`, dalfoxCtxElement},
 		{"quoted-gt-attr", `<html><body><input value="x>y MARKERx"></body></html>`, dalfoxCtxAttrDouble},
-		{"attr-after-long-text", strings.Repeat("x", 500) + `<input value="MARKERx">`, dalfoxCtxAttrDouble},
+		{"attr-after-long-text-truncated", strings.Repeat("x", 500) + `<input value="MARKERx">`, dalfoxCtxUnknown},
+		{"frameset-nested-content", `<html><frameset><frameset><frame></frameset>MARKERx</frameset></html>`, dalfoxCtxFrameset},
+		{"after-outer-frameset-body", `<html><body><frameset><frameset></frameset></frameset><p>MARKERx</p></body></html>`, dalfoxCtxElement},
 	}
 	for _, c := range cases {
 		if got := classifyDalfoxReflectionContext(strings.ToLower(c.body), "markerx"); got != c.want {
@@ -100,11 +102,32 @@ func TestClassifyDalfoxReflectionContext(t *testing.T) {
 	if got := classifyDalfoxReflectionContext(longComment, "markerx"); got != dalfoxCtxUnknown {
 		t.Errorf("long comment with in-window <b> must be unknown, got %q", got)
 	}
-	// Genuine truncated body: <body> entered in-window is positive
-	// body-region evidence and confirms element-content.
+	// Genuine long body: even a real in-window <body> cannot promote
+	// a truncated prefix — suffix-only scanning cannot rule out a
+	// fake <body> inside a pre-window opaque region, so truncated
+	// reflections are unknown without exception (recall limit).
 	longRealBody := strings.Repeat("x", 500) + "<body>" + strings.Repeat("x", 100) + "markerx"
-	if got := classifyDalfoxReflectionContext(longRealBody, "markerx"); got != dalfoxCtxElement {
-		t.Errorf("in-window <body> with truncated text tail must be element, got %q", got)
+	if got := classifyDalfoxReflectionContext(longRealBody, "markerx"); got != dalfoxCtxUnknown {
+		t.Errorf("truncated reflections must never confirm, even with in-window <body>, got %q", got)
+	}
+	// B1' fake-body variants: a fake <body>/<html> inside a truncated
+	// opaque region (opener before the window) must not promote.
+	fakeBody := []struct{ name, body string }{
+		{"title+body", "<title>" + strings.Repeat("x", 500) + "<body>markerx</title>"},
+		{"title+html", "<title>" + strings.Repeat("x", 500) + "<html>markerx</title>"},
+		{"comment+body", "<!--" + strings.Repeat("x", 500) + "<body>markerx-->"},
+		{"json-script+body", `<script type="application/json">` + strings.Repeat("x", 500) + "<body>markerx</script>"},
+		{"attr-value+body", `<input value="` + strings.Repeat("x", 500) + "<body>markerx\">"},
+		{"js-string+body", `<script>var q="` + strings.Repeat("x", 500) + "<body>markerx\";</script>"},
+		{"template+body", "<template>" + strings.Repeat("x", 500) + "<body>markerx</template>"},
+		{"select+body", "<select>" + strings.Repeat("x", 500) + "<body>markerx</select>"},
+		{"style+body", "<style>" + strings.Repeat("x", 500) + "<body>markerx</style>"},
+		{"textarea+body", "<textarea>" + strings.Repeat("x", 500) + "<body>markerx</textarea>"},
+	}
+	for _, c := range fakeBody {
+		if got := classifyDalfoxReflectionContext(c.body, "markerx"); got != dalfoxCtxUnknown {
+			t.Errorf("fake-body %s: got %q want unknown", c.name, got)
+		}
 	}
 	// Window boundaries: idx==400 is fully scanned; idx==401 is not.
 	if got := classifyDalfoxReflectionContext(strings.Repeat("x", 400)+"markerx", "markerx"); got != dalfoxCtxElement {
@@ -112,6 +135,25 @@ func TestClassifyDalfoxReflectionContext(t *testing.T) {
 	}
 	if got := classifyDalfoxReflectionContext(strings.Repeat("x", 401)+"markerx", "markerx"); got != dalfoxCtxUnknown {
 		t.Errorf("marker at 401 with no body evidence must be unknown, got %q", got)
+	}
+}
+
+// TestDalfoxScriptTypeDefensiveLowercase: callers pass lowercased
+// bodies today, but the type check must not depend on that.
+func TestDalfoxScriptTypeDefensiveLowercase(t *testing.T) {
+	for _, tc := range []struct {
+		v    string
+		want bool
+	}{
+		{"TEXT/JAVASCRIPT", true},
+		{"Text/JavaScript1.5", true},
+		{"TEXT/JAVASCRIPTX", false},
+		{"Module", true},
+		{"APPLICATION/JSON", false},
+	} {
+		if got := dalfoxScriptTypeIsJS(map[string]string{"type": tc.v}); got != tc.want {
+			t.Errorf("type %q: got %v want %v", tc.v, got, tc.want)
+		}
 	}
 }
 
@@ -329,6 +371,14 @@ func reflectiveHandler(transform func(string) string) http.HandlerFunc {
 			_, _ = w.Write([]byte(`<html><body><select><option>` + q + `</option></select></body></html>`))
 		case "/long-body":
 			_, _ = w.Write([]byte(strings.Repeat("x", 500) + `<body><p>` + q + `</p></body>`))
+		case "/long-title-fake-body":
+			_, _ = w.Write([]byte(`<html><head><title>` + strings.Repeat("x", 500) + `<body>` + q + `</title></head></html>`))
+		case "/long-comment-fake-body":
+			_, _ = w.Write([]byte(`<html><body><!--` + strings.Repeat("x", 500) + `<body>` + q + `--></body></html>`))
+		case "/long-attr-fake-body":
+			_, _ = w.Write([]byte(`<html><body><input value="` + strings.Repeat("x", 500) + `<body>` + q + `"></body></html>`))
+		case "/frameset-nested":
+			_, _ = w.Write([]byte(`<html><frameset><frameset><frame></frameset>` + q + `</frameset></html>`))
 		default:
 			_, _ = w.Write([]byte(`<html><body><p>hi ` + q + `</p></body></html>`))
 		}
@@ -452,6 +502,10 @@ func TestDalfoxEmbeddedCandidateOnlySinks(t *testing.T) {
 		"/template?q=anpu",
 		"/template-attr?q=anpu",
 		"/select?q=anpu",
+		"/long-title-fake-body?q=anpu",
+		"/long-comment-fake-body?q=anpu",
+		"/long-attr-fake-body?q=anpu",
+		"/frameset-nested?q=anpu",
 	} {
 		t.Run(path, func(t *testing.T) {
 			srv := httptest.NewServer(reflectiveHandler(nil))
@@ -469,21 +523,22 @@ func TestDalfoxEmbeddedCandidateOnlySinks(t *testing.T) {
 	}
 }
 
-// TestDalfoxEmbeddedLongBodyConfirms is the B1 positive control: a
-// truncated window whose <body> region was entered in-window still
-// confirms element-content legitimately.
-func TestDalfoxEmbeddedLongBodyConfirms(t *testing.T) {
+// TestDalfoxEmbeddedTruncatedLongBodyStaysCandidate is the B1'
+// rework of the old positive control: that test was unsound — its
+// sink (500 bytes of text, then <body>) is locally indistinguishable
+// from a fake <body> inside a pre-window opaque region. Truncated
+// reflections now never confirm, so this sink must stay candidate.
+func TestDalfoxEmbeddedTruncatedLongBodyStaysCandidate(t *testing.T) {
 	srv := httptest.NewServer(reflectiveHandler(nil))
 	defer srv.Close()
 	findings := runDalfoxEmbedded(t, srv.URL, "/long-body?q=anpu")
-	var confirmed *models.Finding
-	for i := range findings {
-		if strings.Contains(findings[i].Title, "Reflected XSS confirmed") {
-			confirmed = &findings[i]
+	for _, f := range findings {
+		if strings.Contains(f.Title, "Reflected XSS confirmed") {
+			t.Fatalf("truncated long-body sink fabricated a CONFIRMED finding: %+v", f)
 		}
-	}
-	if confirmed == nil {
-		t.Fatalf("in-window <body> sink must still confirm, got %+v", findings)
+		if f.Severity == models.SeverityHigh && f.Confidence == models.ConfidenceHigh {
+			t.Fatalf("truncated long-body sink emitted High/High: %+v", f)
+		}
 	}
 }
 

@@ -28,10 +28,13 @@
 //     shape and title ("Open redirect via …") preserved, tier capped
 //     at Medium/Medium so a single signal never drives the grade.
 //   - Dangerous schemes (javascript:/data: surviving into Location)
-//     keep their pre-existing High finding. They are probed only when
-//     no external redirect was observed, matching the old payload
-//     order (external forms were tried — and broke the loop — before
-//     the danger forms).
+//     keep their pre-existing High finding and precedence: they are
+//     probed only when no external redirect was observed, matching
+//     the old payload order (external forms were tried — and broke
+//     the loop — before the danger forms). Like variant hits, only
+//     a 3xx response's Location counts — browsers never navigate a
+//     non-3xx Location, so the legacy any-status danger behavior is
+//     retired.
 //
 // Budget: GET-only, one parameter per target URL (deterministically
 // the highest-priority redirect-ish name, else the alphabetically
@@ -230,6 +233,12 @@ func (s *Scanner) Run(ctx context.Context, sc *scanner.ScanContext) (result scan
 				// Transport failure: skip this payload, keep trying
 				// the next one (the pre-change pack's semantics;
 				// each attempt was already charged).
+				continue
+			}
+			// Status gate, same rationale as the variant loop:
+			// browsers never navigate a non-3xx Location, so a
+			// 200 + Location: javascript:… is not a redirect.
+			if status < 300 || status >= 400 {
 				continue
 			}
 			ll := strings.ToLower(loc)

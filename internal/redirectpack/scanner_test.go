@@ -313,12 +313,15 @@ func TestRedirectpackExhaustionKeepsEarnedConfirmation(t *testing.T) {
 }
 
 // TestRedirectpackNon3xxLocationIgnored: a 200 response carrying a
-// sentinel Location must not count toward any family hit or
-// candidate anchor (browsers do not navigate on 200 + Location).
-// The sink answers 200+Location for every sentinel-bearing value
-// (absolute, scheme-relative, allowlist, …), 302 only for the "/"
-// baseline, 400 otherwise — so no open-redirect finding of any tier
-// may be emitted for this parameter.
+// sentinel (or danger-scheme) Location must not count toward any
+// family hit, candidate anchor, or danger finding (browsers do not
+// navigate on 200 + Location). The sink answers 200+Location for
+// every sentinel-bearing value (absolute, scheme-relative,
+// allowlist, …) AND for the danger payloads (javascript:alert(1),
+// data:text/html,anpu), 302 only for the "/" baseline, 400
+// otherwise — so no open-redirect finding of any tier may be
+// emitted for this parameter. (The same danger values on 302 DO
+// fire: see TestRedirectpackDangerSchemePreserved.)
 func TestRedirectpackNon3xxLocationIgnored(t *testing.T) {
 	var hits int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -327,7 +330,8 @@ func TestRedirectpackNon3xxLocationIgnored(t *testing.T) {
 		switch {
 		case v == "/":
 			redirectTo(w, v)
-		case strings.Contains(v, "external.invalid"):
+		case strings.Contains(v, "external.invalid") ||
+			strings.HasPrefix(v, "javascript:") || strings.HasPrefix(v, "data:"):
 			w.Header().Set("Location", v)
 			w.WriteHeader(200)
 			_, _ = w.Write([]byte("ok"))
@@ -339,13 +343,14 @@ func TestRedirectpackNon3xxLocationIgnored(t *testing.T) {
 
 	res, charged, _ := runRedirectpack(t, srv, 1000)
 	if len(res.Findings) != 0 {
-		t.Fatalf("200+Location sentinel must produce no finding, got %+v", res.Findings)
+		t.Fatalf("200+Location (sentinel or danger scheme) must produce no finding, got %+v", res.Findings)
 	}
 	if charged != hits {
 		t.Fatalf("parity: hits=%d ledger=%d", hits, charged)
 	}
 	// baseline + control + 12 variants (all 200, ignored) + 3 danger
-	// probes (400s) = the full worst case, still nothing.
+	// probes (200+Location for js/data, gated; 400 for crlf-guard)
+	// = the full worst case, still nothing.
 	if hits != redirectRequestsPerParam {
 		t.Fatalf("hits = %d, want %d", hits, redirectRequestsPerParam)
 	}

@@ -1038,3 +1038,19 @@ killed → candidate, not confirmed). Fixture endpoints all answer
 confirmed findings at `/go`, `/go-backslash`, `/go-encoded`, and
 `/go-allowlist`; the 5-run claim above is unaffected (every
 corroborating response in those runs was already 3xx).
+
+**Second fix-round addendum (2026-12-10) — correction.** The
+previous addendum's "danger-scheme handling is unchanged" sentence
+is superseded: the danger loop is now likewise 3xx-gated (only
+`300 <= status < 400` responses count), because browsers never
+navigate a non-3xx `Location` — a 200/201 carrying
+`Location: javascript:…` previously emitted a High "Dangerous
+redirect scheme survived" finding and must not. The legacy
+any-status danger behavior is retired; danger severity, titles,
+payloads, and precedence (probed only when no external redirect was
+observed) are unchanged. The 200-sink HTTP test now also reflects
+the danger payloads with 200 + `Location` and asserts zero findings
+total; the 302 danger sink still fires. Fixture re-verification
+unchanged: exactly the four confirmed findings at `/go`,
+`/go-backslash`, `/go-encoded`, and `/go-allowlist`, and the 5-run
+claim above stands.

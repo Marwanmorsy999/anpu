@@ -420,7 +420,10 @@ func dalfoxScriptTypeIsJS(attrs map[string]string) bool {
 //     "<!--</script>" DOES close); "<!--" stays escaped.
 //   - double-escaped: an appropriate </script end tag drops back to
 //     escaped — it is NOT a close; <script stays double-escaped.
-//   - escaped/double-escaped: "-->" (or "--!>") exits to data.
+//   - escaped/double-escaped: "-->" exits to data. "--!>" does NOT
+//     exit: in the dash-dash escape states '!' is anything-else
+//     text (there is no comment-end-bang state in script data), so
+//     bang shapes stay in their escape state.
 //
 // Tag recognition requires a delimiter (whitespace, '/', '>', or EOF)
 // after the name, so <scriptx is not an opener. Genuine closes in
@@ -445,6 +448,10 @@ func dalfoxFindScriptClose(s string, contentStart int) (closePos int, doubleEsca
 		stEscaped
 		stDoubleEscaped
 	)
+	// Known safe-direction false negative: the empty-comment shape
+	// <!--> stays candidate-only here because "<!--" is consumed as
+	// a unit (the following '>' is treated as escaped text). Recall
+	// only; never a fabricated confirmation. Intentionally unfixed.
 	state := stData
 	tagAt := func(i int, prefix string) bool {
 		if !strings.HasPrefix(s[i:], prefix) {
@@ -460,11 +467,9 @@ func dalfoxFindScriptClose(s string, contentStart int) (closePos int, doubleEsca
 				i += 3
 				continue
 			}
-			if strings.HasPrefix(s[i:], "--!>") {
-				state = stData
-				i += 4
-				continue
-			}
+			// No "--!>" handling: '!' is anything-else text in the
+			// escape states (no comment-end-bang state exists for
+			// script data), so char-by-char scanning is spec-correct.
 		}
 		if s[i] != '<' {
 			i++

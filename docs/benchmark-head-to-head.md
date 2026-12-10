@@ -771,3 +771,20 @@ escape sequences in fixture pages): targeted fixed-binary scan
 again emitted exactly the four High/High confirmed findings with
 zero dalfox payloads under safe; the 5-run claim and gated table
 stand unchanged.
+
+**Sixth fix-round addendum (2026-12-10) — correction.** The fifth
+addendum's `--!>` claim was wrong and is superseded by this
+paragraph: `--!>` does **not** exit script-data escape states
+(spec and browser-verified: in escaped/double-escaped dash-dash
+states `!` is anything-else text; there is no comment-end-bang
+state for script data). Only `-->` exits to plain script data —
+that handling is unchanged and its cases stay green. Bang shapes
+(`<!--<script> x --!></script><p>…` and
+`<!-- --!><script>…`) now classify candidate-only
+(`script-double-escaped`, including inside a would-be JS string)
+instead of fabricating element content after a fake exit, with
+classifier and HTTP regression tests. Fixture paths are again
+unchanged (no escape sequences in fixture pages): targeted
+fixed-binary scan this round again emitted exactly the four
+High/High confirmed findings with zero dalfox payloads under
+safe; the 5-run claim and gated table stand unchanged.

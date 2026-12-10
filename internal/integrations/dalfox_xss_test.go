@@ -52,6 +52,9 @@ func TestClassifyDalfoxReflectionContext(t *testing.T) {
 		{"script-genuine-close-attrs", `<html><body><script>var q=1;</script a=">"><p>MARKERx</p></body></html>`, dalfoxCtxElement},
 		{"template-double-pattr", `<html><body><template><script><!--<script></script a="<script>"></script></template><p>MARKERx</script></template></body></html>`, dalfoxCtxTemplate},
 		{"select-double-pattr", `<html><body><select><script><!--<script></script a="<script>"></script></select><p>MARKERx</script></select></body></html>`, dalfoxCtxSelect},
+		{"script-double-bang-no-exit", `<html><body><script><!--<script> x --!></script><p>MARKERx</p></script></body></html>`, dalfoxCtxScriptDoubleEscaped},
+		{"script-escaped-bang-no-exit", `<html><body><script><!-- --!><script></script><p>MARKERx</p></script></body></html>`, dalfoxCtxScriptDoubleEscaped},
+		{"script-escaped-bang-in-jsstring", `<html><body><script><!-- --!><script>var q="MARKERx";</script></body></html>`, dalfoxCtxScriptDoubleEscaped},
 		{"template-double-escape", `<html><body><template><script><!--<script></script><p>MARKERx</p></script></template></body></html>`, dalfoxCtxTemplate},
 		{"frameset-double-escape", `<html><frameset><script><!--<script></script><p>MARKERx</p></script></frameset></html>`, dalfoxCtxFrameset},
 		{"select-double-escape", `<html><body><select><script><!--<script></script><p>MARKERx</p></script></select></body></html>`, dalfoxCtxSelect},
@@ -411,6 +414,10 @@ func reflectiveHandler(transform func(string) string) http.HandlerFunc {
 			_, _ = w.Write([]byte(`<html><body><template><script><!--<script></script a="<script>"></script></template><p>` + q + `</p></script></template></body></html>`))
 		case "/select-double-pattr":
 			_, _ = w.Write([]byte(`<html><body><select><script><!--<script></script a="<script>"></script></select><p>` + q + `</p></script></select></body></html>`))
+		case "/script-double-bang":
+			_, _ = w.Write([]byte(`<html><body><script><!--<script> x --!></script><p>` + q + `</p></script></body></html>`))
+		case "/script-escaped-bang":
+			_, _ = w.Write([]byte(`<html><body><script><!-- --!><script></script><p>` + q + `</p></script></body></html>`))
 		default:
 			_, _ = w.Write([]byte(`<html><body><p>hi ` + q + `</p></body></html>`))
 		}
@@ -544,6 +551,8 @@ func TestDalfoxEmbeddedCandidateOnlySinks(t *testing.T) {
 		"/script-double-pattr?q=anpu",
 		"/template-double-pattr?q=anpu",
 		"/select-double-pattr?q=anpu",
+		"/script-double-bang?q=anpu",
+		"/script-escaped-bang?q=anpu",
 	} {
 		t.Run(path, func(t *testing.T) {
 			srv := httptest.NewServer(reflectiveHandler(nil))

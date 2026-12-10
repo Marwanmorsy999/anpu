@@ -37,7 +37,7 @@ Tiers used by this harness, in decreasing strength of claim:
 | --- | --- | --- | --- |
 | claim-grade | fixture `safe` | 5 (`--runs-safe 5`, the default) | Majority (`>=3/5`) median verdicts may support a claim. |
 | false-positive probe | control `safe` | 1 | Single-run probe of findings on a hardened page with no planted signals; never claim-grade. |
-| indicative only | fixture `advanced` | 1 | Single run shown for context; **never claim-grade**. |
+| indicative only | fixture `advanced` | 1 | Single run shown for context; **never claim-grade** (spike-era tiering; the later dated Reflected-XSS sharpening section below reports a claim-grade 5-run advanced tier for its new signals). |
 
 Fixture request counting is opt-in in the fixture itself:
 `tests/bench/server.py` appends one JSON line `{ts, method, path}` per
@@ -500,3 +500,291 @@ design (verdict `ok` in all 5 runs).
   HIT counts) and hides dead rules, for ANPU and nuclei alike.
 - Unmatched/unmapped findings are counted, never auto-labelled
   false positives.
+
+## Reflected-XSS sharpening (2026-12-10)
+
+This section reports the reflected-XSS sharpening (P2 #1 from the
+detection head-to-head above): the embedded dalfox fallback no
+longer emits only Medium/Medium reflection *candidates* — it can
+emit a corroborated CONFIRMED finding. Only reflected XSS changed;
+open-redirect (P2 #2) was deliberately not touched in this work.
+All runs below were measured in this run against the
+`tests/bench` fixture extended from 5 to 8 signals (the sections
+above measured the earlier 5-signal fixture), on loopback only,
+with a temp-built binary (`GOTOOLCHAIN=go1.27.4`) in an isolated
+empty `GOPATH`/`GOBIN`/`ANPU_HOME` environment (no dalfox binary
+installed or reachable, so the embedded fallback was the execution
+under test). Raw artifacts were kept in a temporary directory
+outside the repository; the fixture was terminated after each
+phase and port 8901 verified free.
+
+### What changed
+
+- **Corroboration contract** (`internal/integrations/dalfox_xss.go`):
+  a CONFIRMED finding (High/High, no needs-review bundle — the
+  scoring tier that drives the grade) requires, for one parameter:
+  (a) a benign baseline marker that reflects verbatim, with its
+  reflection context classified; (b) an encoded/inert control
+  request (HTML-entity encoded primary payload; an inert
+  `https://example.invalid/…` URL for URL contexts) whose response
+  contains no probe payload raw; and (c) at least two *distinct*
+  context payloads reflected unencoded in the expected context.
+  A single reflected payload, a failed/missing control, or an
+  unclassifiable context stays a Medium/Medium candidate, exactly
+  as before.
+- **Context-aware payload families**, selected by the classified
+  baseline context (dependency-free classifier scanning up to 400
+  bytes before the marker; limits below): HTML body, HTML
+  attribute (double/single/unquoted breakout), JS string
+  (script block and event-handler strings, per quote), raw
+  script, event-handler code, and URL attribute
+  (`href`/`src`/`action`/`formaction`). Each family sends
+  breakout payloads appropriate to its context — not one generic
+  payload sprayed everywhere.
+- **Encoding variants** per family: case/whitespace variants
+  (e.g. `<SVG/onload = …>`, tab-in-tag, scheme case), a
+  double-encoded probe (renders raw only on a double-decoding
+  sink), and the encoded control. All are real requests through
+  the guarded client (transport URL-encoding is decoded once by
+  the fixture's `parse_qs`, as on a real app), each charged to
+  the ledger exactly once.
+- **Budget**: the Dalfox stage previously declared no
+  `Stage.Budget`. It now declares 180 = advanced worst case
+  (10 targets × 3 params/target × 6 requests/param: baseline +
+  primary/second/variant/double-encoded probes + control); the
+  mined-param path is bounded lower (≤96). Profile gating is
+  unchanged: Dalfox runs only on advanced/ultra (safe stays
+  passive; new families produce no safe requests or findings).
+
+### New fixture signals and 5-run results
+
+Three new planted variants in `tests/bench/server.py` — raw
+reflection in a double-quoted attribute (`/xss-attr`), in a
+double-quoted JS string in a `<script>` block (`/xss-js`), and
+in an `href` attribute (`/xss-url`) — plus matching
+`ground-truth.yml` signals `reflected-xss-attr`,
+`reflected-xss-js`, and `reflected-xss-url`. Their matching rule
+requires a title containing "Reflected XSS confirmed", so they
+measure the embedded corroborated path specifically, not any
+XSS-titled finding from another engine (and, by stage design,
+they miss when an external dalfox binary is installed and the
+embedded path does not run). The pre-existing `reflected-xss`
+signal (`/search`, broad title rule) is unchanged.
+
+Advanced profile, 5 runs in one bench invocation — this is the
+**claim-grade tier for the new signals** (only this 5-run
+advanced tier is claim-grade here; the single safe run below is
+indicative only):
+
+| Signal | Advanced verdict | Hits |
+| --- | --- | --- |
+| `reflected-xss-attr` (new) | HIT / ok | 5/5 |
+| `reflected-xss-js` (new) | HIT / ok | 5/5 |
+| `reflected-xss-url` (new) | HIT / ok | 5/5 |
+| `reflected-xss` (pre-existing) | HIT / ok | 5/5 |
+
+Regression on the original five signals in the same 5 runs:
+`weak-headers`, `exposed-env`, `backup-zip`, `reflected-xss`,
+and `open-redirect` all HIT in 5/5 runs (verdict `ok`); findings
+were stable at 43 per run and durations were 198.6–210.9 s.
+Matched XSS titles in every run were the corroborated form, e.g.
+"Reflected XSS confirmed at
+http://127.0.0.1:8901/xss-js?q=anpu (embedded dalfox)" (the
+pre-existing `/search` signal also now matches its confirmed
+form).
+
+Safe profile, 1 run (indicative only, never claim-grade):
+`weak-headers` HIT; `exposed-env`, `backup-zip`,
+`reflected-xss`, `reflected-xss-attr`, `reflected-xss-js`,
+`reflected-xss-url`, and `open-redirect` all MISS with verdict
+`ok` (miss-expected — the stage does not run on safe). 12
+findings in that run. No new safe-profile requests or findings
+for the new signals.
+
+### Request deltas
+
+Fixture access-log delta for the 5 advanced runs: 8,020 requests
+over 5 runs = 1,604 per run (readiness probes excluded by
+snapshot, as before). The Detection section above measured 901
+requests for its single advanced run on the earlier 5-signal
+fixture; the increase is not like-for-like — the three new
+endpoints attract probes from other stages, and within the
+dalfox embedded path a reflecting parameter now costs up to
+6 requests instead of the previous 1 (per-target payload spray),
+bounded by the new 180 stage cap above. No per-stage request
+split is claimed beyond the unit-level parity accounting
+(`httptest hits == Ledger.Count("Dalfox")`, 6 charged requests
+for a reflecting parameter).
+
+### Limits
+
+- Loopback stdlib fixture: payloads are proven by reflection in
+  context, not by browser execution; there is no TLS, WAF, auth,
+  or rate-limiting. Detection here does not generalize beyond
+  these signals.
+- Classifier limits: first marker occurrence only, 400-byte
+  lookback, no DOM parsing — SVG/MathML content, JS regex
+  literals, template-literal nesting, and quotes inside JS
+  comments can misclassify. Misclassification degrades to
+  candidate tier or a missed family, never to a fabricated
+  confirmation (confirmation still needs two payloads in the
+  classified context plus a clean control).
+- The entity-encoded control is a byte-level neutralization
+  check. In attribute contexts browsers entity-decode attribute
+  values before executing event-handler code, so for that
+  sub-context the control is necessary but not sufficient on
+  its own; the baseline + second-signal requirements still
+  apply. The fixture's JS endpoint is a `<script>` string
+  (raw-text context, where entities are inert), so the
+  measured JS signal is unaffected by this nuance.
+- Tier honesty: only the 5-run advanced results above are
+  claim-grade for the new signals. The safe check was a single
+  run (indicative), and no ultra run was measured for this
+  section.
+
+**Fix-round addendum (2026-12-10, same day).** Review found the
+classifier could fabricate confirmations in contexts that merely
+looked confirmable: its default fallback returned element-content,
+and quoted `>` in attribute values, RCDATA/raw-text elements,
+non-JS `<script>` types, non-navigational URL attributes, and
+truncated (>400-byte) prefixes all masked as confirmable. The
+classifier was rewritten quote-aware with a positive-evidence rule:
+confirmation now requires an in-window scanned tag/attribute pair,
+a quote-aware closed tag or body region for element content, or an
+in-window `<script>` opener with determined JS type; everything
+else is candidate-only — RCDATA (`<title>`, `<textarea>`), raw text
+(`<style>`, `<xmp>`, `<iframe>`, `<noembed>`, `<noframes>`,
+`<noscript>`, `<plaintext>`), non-JS script data, non-navigational
+URL attributes (only `a[href]`, `area[href]`, `form[action]`,
+`button[formaction]`, `input[formaction]` can confirm), event-handler
+JS (downgraded from confirmable: candidate-only), comments, tag
+position, and unknown/truncated-window reflections. Script-raw was
+repaired role-aware (code-alert primary must land in raw script;
+script-breakout second counts its post-breakout token, as does the
+JS-string breakout second) rather than downgraded; evidence now
+names the distinct probe roles counted, and docs wording says
+"second distinct payload" where independence is weaker. Per-parameter
+panic recovery now preserves already-earned findings. The original
+section above is the pre-fix record and is not rewritten; the
+superseding re-run on the fixed code (same method and isolation,
+advanced 5 runs): all eight signals HIT in 5/5 runs — new signals
+`reflected-xss-attr`, `reflected-xss-js`, and `reflected-xss-url`
+each 5/5, original five each 5/5, verdicts `ok`; findings stable
+at 43 per run; durations 183.3–224.9 s; access-log delta 8,014
+over 5 runs (~1,603/run, vs 8,020/1,604 in the original section —
+same fixture, same verdicts). Safe 1-run regression (indicative):
+`weak-headers` HIT, the other seven signals miss-expected, 12
+findings, request profile unchanged from the pre-fix safe run —
+no dalfox payload requests under safe. The gated
+`docs/benchmark.md` table was regenerated via `--refresh-docs`;
+verdict rows are unchanged (the diff is the provenance line plus
+prose fixes).
+
+**Second fix-round addendum (2026-12-10).** Re-review reproduced
+three residual fabricated-confirmation paths and all are closed.
+B1: on a truncated (>400-byte) window, element-content now requires
+`<body>`/`<html>` region evidence entered in-window only — a stray
+closed tag inside a long `<title>`, JSON script island, comment, or
+attribute region no longer promotes to confirmable (long
+`<title>`+`<b>`, long JSON script+`<b>` sinks now candidate-only;
+a genuine in-window `<body>` with a long text tail still confirms,
+covered by unit and HTTP tests). B2: `<template>` content (nesting-
+aware) and `<template>` opening-tag attributes are candidate-only.
+B3: `<select>` and `<frameset>` content and their opening-tag
+attributes are candidate-only. Script-type matching was also
+tightened to exact JavaScript MIME types plus legacy
+`text/javascript1.x`/`application/javascript1.x` spellings
+(`text/javascriptx` is now script-data; `application/x-javascript`
+stays JS deliberately, as a real JS MIME type). No fixture or
+ground-truth semantics changed and classification paths for the
+fixture pages are unchanged (baseline marker offsets are 82/120/74/67
+bytes for `/search`, `/xss-attr`, `/xss-js`, `/xss-url` — all inside
+the fully-scanned window, and none of the fixture pages use
+template/select/frameset containers), so the 5-run claim above
+stands without a rerun; verified this round by a targeted
+advanced scan (`--only endpoints,dalfox`) against the fixture in
+which all four contexts still emitted "Reflected XSS confirmed"
+(High/High), plus a safe-profile scan whose access log contains
+zero dalfox payload requests (Dalfox stage skipped on safe). The
+gated `docs/benchmark.md` table is unchanged this round.
+
+**Third fix-round addendum (2026-12-10).** Two residual paths
+closed. B1′ (superseding the truncated-window rule above): a
+truncated prefix (marker offset >400 bytes) is now **always**
+unknown/candidate-only with no exceptions — the previous
+in-window `<body>` promotion was unsound because a fake
+`<body>`/`<html>` inside a pre-window opaque region (long
+title/comment/JSON-script/attribute/JS-string/template/select/
+style/textarea) is locally indistinguishable from a real one, and
+the earlier "LongBody confirms" positive control is withdrawn
+(replaced by a stays-candidate regression test). This is a stated
+recall limit: genuine reflections deep in large pages stay
+candidates. B4: nested `<frameset>` depth is now tracked in the
+container scanner (an inner `</frameset>` no longer exits the
+outer container; select keeps first-close semantics, which matches
+the parser for nested `<select>`). The script-type check gained a
+defensive lowercase. Fixture classification paths are again
+unchanged (marker offsets 82/120/74/67 bytes — fully scanned; no
+containers in fixture pages): verified this round by a targeted
+advanced scan (`--only endpoints,dalfox`) still emitting exactly
+four High/High "Reflected XSS confirmed" findings for `/search`,
+`/xss-attr`, `/xss-js`, `/xss-url`, and a safe scan with zero
+dalfox payload requests in its access log. The 5-run claim and
+the gated `docs/benchmark.md` table stand unchanged.
+
+**Fourth fix-round addendum (2026-12-10).** A script-data
+double-escape path to fabricated confirmation is closed: all
+`</script>` searches now go through an HTML escape state machine
+(data/escaped/double-escaped), so in
+`<script><!--<script></script>…` the first `</script>` is only a
+drop back to single-escaped state — the element does not close
+there — and content the old first-close search exposed as body
+(`<p>MARKER</p>` after it, also inside template/frameset shapes)
+classifies candidate-only (`script-double-escaped` inside the
+script; the container kinds inside template/frameset/select).
+Single-escape still closes (`<!--</script>` is a genuine close and
+a body sink after it still confirms — positive-control test), as
+does a genuine close after a double-escape round trip; `<scriptx`
+is not an opener. No fixture page contains escape sequences (the
+`/xss-js` fixture is a plain script), classification paths for the
+four fixture contexts are unchanged, and the targeted fixed-binary
+scan this round again emitted exactly the four High/High
+confirmed findings with zero dalfox payloads under safe; the
+5-run claim and gated table stand unchanged.
+
+**Fifth fix-round addendum (2026-12-10).** A pseudo-attribute
+variant of the double-escape path is closed:
+`</script a="<script>">` inside a double-escaped script no longer
+has its quoted contents swallowed as end-tag attributes — per
+spec, double-escape start/end transitions do not parse attributes,
+so the transitions now advance past the tag name only and continue
+char-by-char; the `<script>` inside the pseudo-attribute re-enters
+double-escape and the following `</script>` only drops back to
+escaped, leaving the marker in inert script text
+(`script-double-escaped` candidate-only at top level, container
+kinds inside template/select). Genuine closes in data/escaped
+state still parse attributes quote-aware, single-escape still
+closes and confirms (positive-control test), and `-->`/`--!>`
+now exit escaped/double-escaped states to plain script data
+(fixing two false-negative shapes). Fixture paths unchanged (no
+escape sequences in fixture pages): targeted fixed-binary scan
+again emitted exactly the four High/High confirmed findings with
+zero dalfox payloads under safe; the 5-run claim and gated table
+stand unchanged.
+
+**Sixth fix-round addendum (2026-12-10) — correction.** The fifth
+addendum's `--!>` claim was wrong and is superseded by this
+paragraph: `--!>` does **not** exit script-data escape states
+(spec and browser-verified: in escaped/double-escaped dash-dash
+states `!` is anything-else text; there is no comment-end-bang
+state for script data). Only `-->` exits to plain script data —
+that handling is unchanged and its cases stay green. Bang shapes
+(`<!--<script> x --!></script><p>…` and
+`<!-- --!><script>…`) now classify candidate-only
+(`script-double-escaped`, including inside a would-be JS string)
+instead of fabricating element content after a fake exit, with
+classifier and HTTP regression tests. Fixture paths are again
+unchanged (no escape sequences in fixture pages): targeted
+fixed-binary scan this round again emitted exactly the four
+High/High confirmed findings with zero dalfox payloads under
+safe; the 5-run claim and gated table stand unchanged.

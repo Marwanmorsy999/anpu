@@ -55,6 +55,7 @@ func TestClassifyDalfoxReflectionContext(t *testing.T) {
 		{"script-double-bang-no-exit", `<html><body><script><!--<script> x --!></script><p>MARKERx</p></script></body></html>`, dalfoxCtxScriptDoubleEscaped},
 		{"script-escaped-bang-no-exit", `<html><body><script><!-- --!><script></script><p>MARKERx</p></script></body></html>`, dalfoxCtxScriptDoubleEscaped},
 		{"script-escaped-bang-in-jsstring", `<html><body><script><!-- --!><script>var q="MARKERx";</script></body></html>`, dalfoxCtxScriptDoubleEscaped},
+		{"script-empty-comment-dash-shape", `<html><body><script><!---><script></script><p>MARKERx</p></script></body></html>`, dalfoxCtxScriptDoubleEscaped},
 		{"template-double-escape", `<html><body><template><script><!--<script></script><p>MARKERx</p></script></template></body></html>`, dalfoxCtxTemplate},
 		{"frameset-double-escape", `<html><frameset><script><!--<script></script><p>MARKERx</p></script></frameset></html>`, dalfoxCtxFrameset},
 		{"select-double-escape", `<html><body><select><script><!--<script></script><p>MARKERx</p></script></select></body></html>`, dalfoxCtxSelect},

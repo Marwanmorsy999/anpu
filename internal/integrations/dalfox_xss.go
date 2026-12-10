@@ -448,9 +448,10 @@ func dalfoxFindScriptClose(s string, contentStart int) (closePos int, doubleEsca
 		stEscaped
 		stDoubleEscaped
 	)
-	// Known safe-direction false negative: the empty-comment shape
-	// <!--> stays candidate-only here because "<!--" is consumed as
-	// a unit (the following '>' is treated as escaped text). Recall
+	// Known safe-direction false negative: the empty-comment shapes
+	// <!--> and <!---> stay candidate-only here because "<!--" is
+	// consumed as a unit, jumping over the dash states (the
+	// following '>' / "->" is treated as escaped text). Recall
 	// only; never a fabricated confirmation. Intentionally unfixed.
 	state := stData
 	tagAt := func(i int, prefix string) bool {

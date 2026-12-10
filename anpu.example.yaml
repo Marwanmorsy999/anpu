@@ -83,7 +83,7 @@ modules:
   originip: true     # origin-IP signals (max 3 reqs)
   # Wave 1 batch 2 — bounded exposure probes (advanced/ultra; safe stays passive)
   exposedgit: true    # exposed .git detection-only (4 reqs)
-  exposedconfig: true # exposed SVN/HG/BZR/ENV/DS_Store (7 reqs)
+  exposedconfig: true # exposed SVN/HG/BZR/ENV/config dumps (14 reqs)
   actuator: true      # Spring Actuator, heapdump HEAD-only (12 reqs)
   debugpages: true    # framework debug pages (9 reqs)
   oauthanalyzer: true # OAuth/OIDC discovery (6 reqs)

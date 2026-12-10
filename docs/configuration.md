@@ -73,7 +73,7 @@ modules:
   brokenlink: true    # broken links (safe+)
   originip: true      # origin-IP signals (safe+)
   exposedgit: true    # exposed .git detection-only (advanced/ultra)
-  exposedconfig: true # exposed VCS/env files (advanced/ultra)
+  exposedconfig: true # exposed VCS/env/config files, content-pattern confirmed (advanced/ultra)
   actuator: true      # Spring Actuator, heapdump HEAD-only (advanced/ultra)
   debugpages: true    # framework debug pages (advanced/ultra)
   oauthanalyzer: true # OAuth/OIDC discovery (advanced/ultra)

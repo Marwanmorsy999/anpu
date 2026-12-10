@@ -40,6 +40,14 @@ loopback bind inside the container would refuse them.)
 | ---- | ------ | ----------------- |
 | `/` (no security headers) | `weak-headers` | headers posture (`safe` + `advanced`) |
 | `/.env` (fake `KEY=` secrets) | `exposed-env` | exposedconfig (`advanced`) |
+| `/.env.local` (fake `KEY=` secrets) | `exposed-env-local` | exposedconfig confirmed (`advanced`) |
+| `/.env.production` (fake `KEY=` secrets) | `exposed-env-production` | exposedconfig confirmed (`advanced`) |
+| `/web.config` (fake IIS XML config) | `exposed-web-config` | exposedconfig confirmed (`advanced`) |
+| `/docker-compose.yml` (fake compose YAML) | `exposed-compose` | exposedconfig confirmed (`advanced`) |
+| `/.aws/credentials` (fake AWS-style INI) | `exposed-cloud-creds` | exposedconfig confirmed (`advanced`) |
+| `/.git/HEAD` + `/.git/config` (fake git markers) | `exposed-git` | exposedgit confirmed (`advanced`) |
+| `/web.config.bak` (fake IIS XML backup) | `exposed-config-bak` | exposedconfig confirmed (`advanced`) |
+| `/config.php.bak` (fake PHP config backup) | `exposed-php-config-bak` | exposedconfig confirmed (`advanced`) |
 | `/backup.zip` (generated ZIP) | `backup-zip` | backup scanner (`advanced`) |
 | `/search?q=` (raw reflection) | `reflected-xss` | dalfox / active XSS (`advanced`) |
 | `/xss-attr?q=` (attribute reflection) | `reflected-xss-attr` | dalfox embedded corroborated XSS (`advanced`) |
@@ -50,9 +58,11 @@ loopback bind inside the container would refuse them.)
 | `/go-encoded?next=` (double-decode redirect) | `open-redirect-encoding` | redirectpack corroborated (`advanced`) |
 | `/go-allowlist?dest=` (flawed own-host authority check) | `open-redirect-allowlist` | redirectpack corroborated (`advanced`) |
 
-The homepage links every vector and carries a GET search form plus a
-POST comment form, so crawlers discover the parameters without any
-special configuration.
+The homepage links every parameterized vector and carries a GET
+search form plus a POST comment form, so crawlers discover the
+parameters without any special configuration. The exposed-config
+paths (including the original `/.env`) are deliberately not linked:
+the exposure engines discover them from their probe lists.
 
 ## Design rules for changes
 

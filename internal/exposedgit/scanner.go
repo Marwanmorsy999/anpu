@@ -5,11 +5,21 @@
 // git-dumper/gitjacker wrappers, not here.
 //
 // Baseline-subtract: a control 404 page filters catch-all fallbacks.
-// Both markers (ref: line + [core] config) are required for High.
+//
+// Confirmation contract (2026-12-10): a CONFIRMED finding
+// (High/High, grade-driving) requires a HEAD content pattern
+// (ref: refs/... first line or a bare 40-hex SHA) plus a corroborated
+// .git/config body with BOTH a [core] section AND a [remote "..."]
+// section carrying a url= line. HEAD with only [core] (the
+// pre-sharpening dual-marker rule), HEAD alone, or the /HEAD
+// fallback shape is a Medium/Medium candidate. Evidence names
+// pattern types only — remote URLs (which may embed credentials)
+// and ref values are never printed.
 package exposedgit
 
 import (
 	"context"
+	"regexp"
 	"strings"
 	"time"
 
@@ -83,9 +93,11 @@ func (s *Scanner) Run(ctx context.Context, sc *scanner.ScanContext) (result scan
 	if !isGitHead(body) || overlap(wordSet(head.Body), controlWords) > 0.85 {
 		return scanner.StageResult{}, nil // baseline-subtract: fallback page
 	}
-	// Confirm with config (second independent marker).
+	// Confirm with config: HEAD pattern plus a config body carrying
+	// [core] AND a [remote "..."] section with a url= line. A config
+	// with [core] alone no longer confirms (candidate below).
 	conf := get("/.git/config")
-	if conf != nil && conf.StatusCode == 200 && !fpmatch.IsWAFBlockPage(conf.Body) && strings.Contains(string(conf.Body), "[core]") {
+	if conf != nil && conf.StatusCode == 200 && !fpmatch.IsWAFBlockPage(conf.Body) && gitConfigCorroborated(string(conf.Body)) {
 		return scanner.StageResult{Findings: []models.Finding{{
 			ID:              "exposedgit-repository",
 			Title:           "Exposed .git repository (source code downloadable)",
@@ -96,9 +108,9 @@ func (s *Scanner) Run(ctx context.Context, sc *scanner.ScanContext) (result scan
 			CWE:             "CWE-538",
 			Target:          sc.Target.Raw,
 			URL:             strings.TrimSuffix(sc.Target.Raw, "/") + "/.git/HEAD",
-			Evidence:        models.Evidence{Observed: firstLine(body) + " + [core] in .git/config", Location: "/.git/HEAD + /.git/config"},
+			Evidence:        models.Evidence{Observed: "HEAD pattern matched (ref: refs/... or bare SHA) + .git/config patterns: [core] present, remote section present, url line present (values redacted)", Location: "/.git/HEAD + /.git/config"},
 			Source:          models.SourceRecon,
-			DetectionMethod: "exposed .git markers with 404 baseline (exposedgit, ≤4 requests)",
+			DetectionMethod: "exposed .git content patterns with 404 baseline (exposedgit, ≤4 requests)",
 			Remediation:     "Deny /.git at the CDN/WAF/server; rotate exposed secrets.",
 		}}}, nil
 	}
@@ -109,7 +121,7 @@ func singleMarker(sc *scanner.ScanContext, path string) (scanner.StageResult, er
 	return scanner.StageResult{Findings: []models.Finding{{
 		ID:              "exposedgit-partial",
 		Title:           "Possible exposed .git metadata (single marker)",
-		Description:     "One git marker path returned git-like content but the second confirmatory marker did not. Verify manually before acting. Reproduce: curl -s TARGET" + path,
+		Description:     "One git marker path returned git-like content but corroboration was incomplete (missing or partial second marker). Verify manually before acting. Reproduce: curl -s TARGET" + path,
 		Severity:        models.SeverityMedium,
 		Confidence:      models.ConfidenceMedium,
 		Category:        models.CategoryExposure,
@@ -120,6 +132,20 @@ func singleMarker(sc *scanner.ScanContext, path string) (scanner.StageResult, er
 		Source:          models.SourceRecon,
 		DetectionMethod: "exposed .git marker (exposedgit, ≤4 requests)",
 	}}}, nil
+}
+
+var (
+	gitCoreRe   = regexp.MustCompile(`(?m)^[ \t]*\[core\][ \t]*$`)
+	gitRemoteRe = regexp.MustCompile(`(?m)^[ \t]*\[remote[ \t]+"[^"]+"\]`)
+	gitURLRe    = regexp.MustCompile(`(?mi)^[ \t]*url[ \t]*=[ \t]*\S+`)
+)
+
+// gitConfigCorroborated reports whether a .git/config body carries
+// all three pattern families ([core], a [remote "..."] section, and
+// a url= line). Presence only — values (notably credentialed remote
+// URLs) are never copied into findings.
+func gitConfigCorroborated(body string) bool {
+	return gitCoreRe.MatchString(body) && gitRemoteRe.MatchString(body) && gitURLRe.MatchString(body)
 }
 
 // isGitHead matches "ref: refs/heads/..." or a bare 40-hex SHA.

@@ -18,6 +18,7 @@ on:
       - "internal/active/**"
       - "internal/backup/**"
       - "internal/exposedconfig/**"
+      - "internal/exposedgit/**"
       - "internal/headers/**"
       - "internal/crawler/**"
       - "internal/endpoints/**"

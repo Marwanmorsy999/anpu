@@ -152,7 +152,7 @@ Total packages: **110**. Stage entries in the `buildPipeline` literal: **99**, m
 | `internal/cvepack` | Exposure & misconfiguration probes | advanced, ultra | off | capped | stage + module | 3 |
 | `internal/debugmethods` | Exposure & misconfiguration probes | advanced, ultra | off | confirmed | stage + module | 8 |
 | `internal/debugpages` | Exposure & misconfiguration probes | advanced, ultra | off | confirmed | stage + module | 10 |
-| `internal/exposedconfig` | Exposure & misconfiguration probes | advanced, ultra | off | confirmed | stage + module | 8 |
+| `internal/exposedconfig` | Exposure & misconfiguration probes | advanced, ultra | off | confirmed | stage + module | 14 |
 | `internal/exposedgit` | Exposure & misconfiguration probes | advanced, ultra | off | confirmed* | stage + module | 4 |
 | `internal/faviconplus` | Exposure & misconfiguration probes | advanced, ultra | off | capped | stage + module | 9 |
 | `internal/wafdetect` | Exposure & misconfiguration probes | advanced, ultra | off | capped | stage + module | 5 |

@@ -24,16 +24,17 @@ func TestLoadShippedGroundTruth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 8 pre-existing signals + 3 open-redirect variant families
-	// (backslash / encoding / allowlist, 2026-12-10) = 11.
-	if len(gt.Signals) != 11 {
-		t.Fatalf("expected 11 signals, got %d", len(gt.Signals))
+	// 11 pre-existing signals + 8 exposed-config/secrets families
+	// (env-local/-production, web-config, compose, cloud-creds, git,
+	// config-bak, php-config-bak, 2026-12-10) = 19.
+	if len(gt.Signals) != 19 {
+		t.Fatalf("expected 19 signals, got %d", len(gt.Signals))
 	}
 	ids := map[string]bool{}
 	for _, s := range gt.Signals {
 		ids[s.ID] = true
 	}
-	for _, want := range []string{"weak-headers", "exposed-env", "backup-zip", "reflected-xss", "reflected-xss-attr", "reflected-xss-js", "reflected-xss-url", "open-redirect", "open-redirect-backslash", "open-redirect-encoding", "open-redirect-allowlist"} {
+	for _, want := range []string{"weak-headers", "exposed-env", "backup-zip", "reflected-xss", "reflected-xss-attr", "reflected-xss-js", "reflected-xss-url", "open-redirect", "open-redirect-backslash", "open-redirect-encoding", "open-redirect-allowlist", "exposed-env-local", "exposed-env-production", "exposed-web-config", "exposed-compose", "exposed-cloud-creds", "exposed-git", "exposed-config-bak", "exposed-php-config-bak"} {
 		if !ids[want] {
 			t.Fatalf("missing signal %q", want)
 		}

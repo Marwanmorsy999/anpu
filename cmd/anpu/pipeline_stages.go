@@ -203,7 +203,7 @@ func buildPipeline(client *anpuhttp.Client, modules models.ModuleConfig, authzCt
 			// CSWSH/HiddenParams also consume discovered endpoints, and
 			// HiddenParams/OAuth/SAML endpoints feed AuthZ/IDOR/Active below.
 			{Label: "ExposedGit", Budget: 4, Enabled: modules.ExposedGit, Scanner: exposedgit.New(client), SkipReason: "safe profile is passive — use --profile advanced"},
-			{Label: "ExposedConfig", Budget: 8, Enabled: modules.ExposedConfig, Scanner: exposedconfig.New(client), SkipReason: "safe profile is passive — use --profile advanced"},
+			{Label: "ExposedConfig", Budget: 14, Enabled: modules.ExposedConfig, Scanner: exposedconfig.New(client), SkipReason: "safe profile is passive — use --profile advanced"},
 			{Label: "Actuator", Budget: 14, Enabled: modules.Actuator, Scanner: actuator.New(client), SkipReason: "safe profile is passive — use --profile advanced"},
 			{Label: "DebugPages", Budget: 10, Enabled: modules.DebugPages, Scanner: debugpages.New(client), SkipReason: "safe profile is passive — use --profile advanced"},
 			{Label: "OAuthAnalyzer", Budget: 6, Enabled: modules.OAuthAnalyzer, Scanner: oauth.New(client), SkipReason: "safe profile is passive — use --profile advanced"},

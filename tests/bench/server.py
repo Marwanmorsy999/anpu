@@ -20,6 +20,17 @@ Signals planted (see ground-truth.yml for the machine-readable list):
   /go-allowlist?dest=
                   302 redirect behind a flawed own-host authority check
   /.env            fake secrets with KEY= assignments
+  /.env.local      fake secrets with KEY= assignments
+  /.env.production fake secrets with KEY= assignments
+  /web.config      fake IIS XML config (connectionStrings/appSettings)
+  /docker-compose.yml
+                   fake compose YAML (services/image/environment/ports)
+  /.aws/credentials
+                   fake AWS-style credentials INI ([default] + keys)
+  /.git/HEAD       fake git HEAD (ref: refs/heads/main)
+  /.git/config     fake git config ([core] + [remote "origin"] url=)
+  /web.config.bak  fake IIS XML config backup (appSettings)
+  /config.php.bak  fake PHP config backup (define DB_* constants)
   /backup.zip     generated-in-memory ZIP archive
   /               no security headers + links exposing the vectors above
 
@@ -33,6 +44,11 @@ controls therefore control on this fixture without special-casing.
 
 Everything else is a short 404 (including the scanner's own control
 paths). All fixture secrets are fake by construction.
+
+The exposed-config paths above are deliberately NOT linked from the
+homepage (exactly like the pre-existing /.env): the exposedconfig /
+exposedgit / dirs engines discover them from their probe lists, so
+no crawler link is needed and none is planted.
 """
 import io
 import json
@@ -59,6 +75,98 @@ FAKE_ENV = (
     "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYFAKEKEY12\n"
     "DATABASE_URL=postgres://bench:bench-fake-pw@localhost:5432/benchdb\n"
     "STRIPE_SECRET_KEY=sk_test_FAKEKEY000000000000000000\n"
+)
+
+# Exposed-config/secrets family (2026-12-10). Every value below is an
+# OBVIOUSLY FAKE canary, labelled as such here; none is a real or
+# real-looking random credential. The AKIA-style id matches the AWS
+# id shape (AKIA + 16 chars) only so scanner-side pattern realism is
+# exercised; its suffix literally reads ANPUFIXTURECANAR.
+FAKE_ENV_LOCAL = (
+    "# FAKE fixture secrets for ANPU benchmark calibration.\n"
+    "# Not real credentials. Safe to commit.\n"
+    "APP_NAME=anpu-bench-fixture\n"
+    "ANPU_FIXTURE_CANARY_API_KEY=ANPU_FIXTURE_CANARY_APIKEYVALUE0001\n"
+    "DATABASE_URL=postgres://bench:ANPU_FIXTURE_CANARY_PW@localhost:5432/benchdb\n"
+)
+
+FAKE_ENV_PRODUCTION = (
+    "# FAKE fixture secrets for ANPU benchmark calibration.\n"
+    "# Not real credentials. Safe to commit.\n"
+    "NODE_ENV=production\n"
+    "ANPU_FIXTURE_CANARY_SECRET=ANPU_FIXTURE_CANARY_SECRETVALUE0001\n"
+    "REDIS_URL=redis://bench:ANPU_FIXTURE_CANARY_PW@localhost:6379/0\n"
+)
+
+FAKE_WEB_CONFIG = (
+    '<?xml version="1.0" encoding="utf-8"?>\n'
+    "<!-- FAKE fixture IIS configuration. Not real credentials. -->\n"
+    "<configuration>\n"
+    "  <connectionStrings>\n"
+    '    <add name="Default" connectionString="Server=localhost;Database=bench;'
+    'User Id=bench;Password=ANPU_FIXTURE_CANARY_PW;" />\n'
+    "  </connectionStrings>\n"
+    "  <appSettings>\n"
+    '    <add key="ANPU_FIXTURE_CANARY_API_KEY" value="ANPU_FIXTURE_CANARY_VALUE" />\n'
+    "  </appSettings>\n"
+    "  <system.web>\n"
+    '    <compilation debug="true" />\n'
+    "  </system.web>\n"
+    "</configuration>\n"
+)
+
+FAKE_WEB_CONFIG_BAK = (
+    '<?xml version="1.0" encoding="utf-8"?>\n'
+    "<!-- FAKE fixture IIS configuration backup. Not real credentials. -->\n"
+    "<configuration>\n"
+    "  <appSettings>\n"
+    '    <add key="ANPU_FIXTURE_CANARY_API_KEY" value="ANPU_FIXTURE_CANARY_VALUE" />\n'
+    "  </appSettings>\n"
+    "</configuration>\n"
+)
+
+FAKE_COMPOSE = (
+    "# FAKE fixture compose file. Not real credentials.\n"
+    'version: "3.8"\n'
+    "services:\n"
+    "  app:\n"
+    "    image: nginx:1.27-anpu-fixture\n"
+    "    build: .\n"
+    "    environment:\n"
+    "      - ANPU_FIXTURE_CANARY_API_KEY=ANPU_FIXTURE_CANARY_VALUE\n"
+    "    ports:\n"
+    '      - "8080:80"\n'
+)
+
+FAKE_AWS_CREDENTIALS = (
+    "# FAKE fixture AWS-style credentials. Not real credentials.\n"
+    "[default]\n"
+    "aws_access_key_id = AKIAANPUFIXTURECANAR\n"
+    "aws_secret_access_key = ANPUFIXTURECANARYSECRETVALUE0000000000\n"
+)
+
+FAKE_GIT_HEAD = "ref: refs/heads/main\n"
+
+FAKE_GIT_CONFIG = (
+    "[core]\n"
+    "\trepositoryformatversion = 0\n"
+    "\tfilemode = true\n"
+    '[remote "origin"]\n'
+    "\turl = https://ANPU_FIXTURE_CANARY_TOKEN@example.invalid/bench.git\n"
+    "\tfetch = +refs/heads/*:refs/remotes/origin/*\n"
+    '[branch "main"]\n'
+    "\tremote = origin\n"
+    "\tmerge = refs/heads/main\n"
+)
+
+FAKE_PHP_CONFIG_BAK = (
+    "<?php\n"
+    "// FAKE fixture PHP config backup. Not real credentials.\n"
+    "define('DB_HOST', 'localhost');\n"
+    "define('DB_NAME', 'benchdb');\n"
+    "define('DB_USER', 'bench');\n"
+    "define('DB_PASSWORD', 'ANPU_FIXTURE_CANARY_PW');\n"
+    "$app_secret = 'ANPU_FIXTURE_CANARY_SECRET';\n"
 )
 
 
@@ -249,6 +357,24 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(raw)
         elif path == "/.env":
             self._send(200, FAKE_ENV.encode(), "text/plain; charset=utf-8")
+        elif path == "/.env.local":
+            self._send(200, FAKE_ENV_LOCAL.encode(), "text/plain; charset=utf-8")
+        elif path == "/.env.production":
+            self._send(200, FAKE_ENV_PRODUCTION.encode(), "text/plain; charset=utf-8")
+        elif path == "/web.config":
+            self._send(200, FAKE_WEB_CONFIG.encode(), "text/plain; charset=utf-8")
+        elif path == "/docker-compose.yml":
+            self._send(200, FAKE_COMPOSE.encode(), "text/plain; charset=utf-8")
+        elif path == "/.aws/credentials":
+            self._send(200, FAKE_AWS_CREDENTIALS.encode(), "text/plain; charset=utf-8")
+        elif path == "/.git/HEAD":
+            self._send(200, FAKE_GIT_HEAD.encode(), "text/plain; charset=utf-8")
+        elif path == "/.git/config":
+            self._send(200, FAKE_GIT_CONFIG.encode(), "text/plain; charset=utf-8")
+        elif path == "/web.config.bak":
+            self._send(200, FAKE_WEB_CONFIG_BAK.encode(), "text/plain; charset=utf-8")
+        elif path == "/config.php.bak":
+            self._send(200, FAKE_PHP_CONFIG_BAK.encode(), "text/plain; charset=utf-8")
         elif path == "/backup.zip":
             self._send(200, BACKUP_ZIP, "application/zip")
         else:

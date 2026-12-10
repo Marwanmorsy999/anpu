@@ -89,7 +89,7 @@ func runToolsStatus(cmd *cobra.Command) error {
 		{"BrokenLink", "same-host broken links, soft-404 baseline (max 10)"},
 		{"OriginIP", "origin-IP signals CNAME/DNS/direct-IP title (max 3 reqs)"},
 		{"ExposedGit", "exposed .git detection-only, dual-marker (4 reqs)"},
-		{"ExposedConfig", "exposed SVN/HG/BZR/ENV/DS_Store (7 reqs)"},
+		{"ExposedConfig", "exposed SVN/HG/BZR/ENV/config dumps, content-pattern confirmed (14 reqs)"},
 		{"Actuator", "Spring Actuator pack, headers-only on heapdump (12 reqs)"},
 		{"DebugPages", "Laravel/Django/Rails/phpinfo/server-status (9 reqs)"},
 		{"OAuthAnalyzer", "OAuth/OIDC discovery + implicit-flow check (6 reqs)"},

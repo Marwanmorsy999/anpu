@@ -23,16 +23,32 @@ func TestClassifyDalfoxReflectionContext(t *testing.T) {
 		{"attr-single", `<html><body><input value='MARKERx'></body></html>`, dalfoxCtxAttrSingle},
 		{"attr-unquoted", `<html><body><input value=MARKERx></body></html>`, dalfoxCtxAttrUnquoted},
 		{"url-double", `<html><body><a href="MARKERx">x</a></body></html>`, dalfoxCtxURLDouble},
-		{"url-single", `<html><body><img src='MARKERx'></body></html>`, dalfoxCtxURLSingle},
+		{"url-single-nonnav-img", `<html><body><img src='MARKERx'></body></html>`, dalfoxCtxURLNonNav},
 		{"url-unquoted", `<html><body><a href=MARKERx>x</a></body></html>`, dalfoxCtxURLUnquoted},
+		{"url-form-action", `<html><body><form action="MARKERx"></form></body></html>`, dalfoxCtxURLDouble},
+		{"url-input-formaction", `<html><body><input formaction='MARKERx'></body></html>`, dalfoxCtxURLSingle},
+		{"url-nonnav-cite", `<html><body><blockquote cite="MARKERx">x</blockquote></body></html>`, dalfoxCtxURLNonNav},
+		{"url-nonnav-iframe-src", `<html><body><iframe src="MARKERx"></iframe></body></html>`, dalfoxCtxURLNonNav},
 		{"js-double", `<html><script>var q="MARKERx";</script></html>`, dalfoxCtxJSDouble},
 		{"js-single", `<html><script>var q='MARKERx';</script></html>`, dalfoxCtxJSSingle},
 		{"js-backtick", "<html><script>var q=`MARKERx`;</script></html>", dalfoxCtxJSBacktick},
 		{"script-raw", `<html><script>var q=MARKERx;</script></html>`, dalfoxCtxScript},
-		{"event-inner-single", `<html><body><button onclick="show('MARKERx')">x</button></body></html>`, dalfoxCtxJSSingle},
-		{"event-code-double", `<html><body><button onclick="var q=MARKERx">x</button></body></html>`, dalfoxCtxJSAttrDouble},
+		{"script-module-double", `<html><script type="module">var q="MARKERx";</script></html>`, dalfoxCtxJSDouble},
+		{"script-explicit-js", `<html><script type="text/javascript">var q="MARKERx";</script></html>`, dalfoxCtxJSDouble},
+		{"script-json-data", `<html><script type="application/json">{"q":"MARKERx"}</script></html>`, dalfoxCtxScriptData},
+		{"script-text-plain", `<html><script type="text/plain">var q="MARKERx";</script></html>`, dalfoxCtxScriptData},
+		{"script-data-attr", `<html><script data-x="MARKERx">var q=1;</script></html>`, dalfoxCtxScriptData},
+		{"event-inner-single", `<html><body><button onclick="show('MARKERx')">x</button></body></html>`, dalfoxCtxJSEvent},
+		{"event-code-double", `<html><body><button onclick="var q=MARKERx">x</button></body></html>`, dalfoxCtxJSEvent},
 		{"comment", `<html><!-- MARKERx --><p>hi</p></html>`, dalfoxCtxComment},
-		{"script-src-url", `<html><head><script src="MARKERx"></script></head></html>`, dalfoxCtxURLDouble},
+		{"script-src-nonnav", `<html><head><script src="MARKERx"></script></head></html>`, dalfoxCtxURLNonNav},
+		{"title-rcdata", `<html><head><title>Results MARKERx</title></head></html>`, dalfoxCtxRCDATA},
+		{"textarea-rcdata", `<html><body><textarea>MARKERx</textarea></body></html>`, dalfoxCtxRCDATA},
+		{"title-attr-rcdata", `<html><head><title data-x="MARKERx">t</title></head></html>`, dalfoxCtxRCDATA},
+		{"style-rawtext", `<html><head><style>.x{content:"MARKERx"}</style></head></html>`, dalfoxCtxRawText},
+		{"plaintext-rawtext", `<html><body><plaintext>MARKERx</html>`, dalfoxCtxRawText},
+		{"quoted-gt-attr", `<html><body><input value="x>y MARKERx"></body></html>`, dalfoxCtxAttrDouble},
+		{"attr-after-long-text", strings.Repeat("x", 500) + `<input value="MARKERx">`, dalfoxCtxAttrDouble},
 	}
 	for _, c := range cases {
 		if got := classifyDalfoxReflectionContext(strings.ToLower(c.body), "markerx"); got != c.want {
@@ -41,6 +57,21 @@ func TestClassifyDalfoxReflectionContext(t *testing.T) {
 	}
 	if got := classifyDalfoxReflectionContext("no marker", "markerx"); got != dalfoxCtxUnknown {
 		t.Errorf("absent marker must be unknown, got %q", got)
+	}
+	// Truncated window (marker >400 bytes in) with no in-window tag
+	// evidence: UNKNOWN candidate-only, even when the true region is
+	// body text or a <title> whose opener fell outside the window.
+	longText := strings.Repeat("x", 500) + " markerx"
+	if got := classifyDalfoxReflectionContext(longText, "markerx"); got != dalfoxCtxUnknown {
+		t.Errorf("truncated text-only prefix must be unknown, got %q", got)
+	}
+	longTitle := "<title>" + strings.Repeat("x", 500) + " markerx</title>"
+	if got := classifyDalfoxReflectionContext(longTitle, "markerx"); got != dalfoxCtxUnknown {
+		t.Errorf("opener outside window must be unknown, got %q", got)
+	}
+	longBody := "<p>" + strings.Repeat("x", 500) + " markerx</p>"
+	if got := classifyDalfoxReflectionContext(longBody, "markerx"); got != dalfoxCtxUnknown {
+		t.Errorf("closed tag outside window must not confirm element, got %q", got)
 	}
 }
 
@@ -63,6 +94,12 @@ func TestDalfoxCorroboratedMatrix(t *testing.T) {
 		{"control not attempted", true, dalfoxCtxElement, 2, false, false, false},
 		{"comment context", true, dalfoxCtxComment, 3, true, true, false},
 		{"unknown context", true, dalfoxCtxUnknown, 3, true, true, false},
+		{"rcdata context", true, dalfoxCtxRCDATA, 3, true, true, false},
+		{"rawtext context", true, dalfoxCtxRawText, 3, true, true, false},
+		{"script-data context", true, dalfoxCtxScriptData, 3, true, true, false},
+		{"url-nonnav context", true, dalfoxCtxURLNonNav, 3, true, true, false},
+		{"js-event context", true, dalfoxCtxJSEvent, 3, true, true, false},
+		{"tag context", true, dalfoxCtxTag, 3, true, true, false},
 	}
 	for _, c := range cases {
 		if got := dalfoxCorroborated(c.baseline, c.ctx, c.distinct, c.controlAttempted, c.controlClean); got != c.wantConfirmed {
@@ -85,14 +122,21 @@ func TestDalfoxProbesForContextFamilies(t *testing.T) {
 		{dalfoxCtxJSDouble, `";alert(1);//tok-p`, "</script><svg/onload=alert(1)>tok-s"},
 		{dalfoxCtxJSSingle, `';alert(1);//tok-p`, "</script><svg/onload=alert(1)>tok-s"},
 		{dalfoxCtxURLDouble, "javascript:alert(1)//tok-p", "data:text/html,<svg/onload=alert(1)>tok-s"},
+		{dalfoxCtxScript, ";alert(1);//tok-p", "</script><svg/onload=alert(1)>tok-s"},
 	}
 	for _, c := range cases {
 		probes, ok := dalfoxProbesForContext(c.ctx, tokenFor)
 		if !ok {
 			t.Fatalf("%s: no probes", c.ctx)
 		}
-		if len(probes) != 4 {
-			t.Fatalf("%s: want 4 probes (primary/second/variant/double), got %d", c.ctx, len(probes))
+		// Script-raw's code primary has no percent-encodable markup,
+		// so no double-encoded probe is emitted for it (3 probes).
+		wantLen := 4
+		if c.ctx == dalfoxCtxScript {
+			wantLen = 3
+		}
+		if len(probes) != wantLen {
+			t.Fatalf("%s: want %d probes, got %d", c.ctx, wantLen, len(probes))
 		}
 		if probes[0].Payload != c.wantPrefix {
 			t.Errorf("%s primary: got %q", c.ctx, probes[0].Payload)
@@ -110,14 +154,16 @@ func TestDalfoxProbesForContextFamilies(t *testing.T) {
 		}
 		// Double-encoded probe carries the percent-encoded primary and
 		// detects the raw primary (hits only on a double-decoding sink).
-		if probes[3].Role != "double-encoded" || probes[3].detect != probes[0].detect {
-			t.Errorf("%s double-encoded probe wrong: %+v", c.ctx, probes[3])
-		}
-		if !strings.Contains(probes[3].Payload, "%2") && !strings.Contains(probes[3].Payload, "%3") {
-			t.Errorf("%s double-encoded payload not percent-encoded: %q", c.ctx, probes[3].Payload)
+		if len(probes) == 4 {
+			if probes[3].Role != "double-encoded" || probes[3].detect != probes[0].detect {
+				t.Errorf("%s double-encoded probe wrong: %+v", c.ctx, probes[3])
+			}
+			if !strings.Contains(probes[3].Payload, "%2") && !strings.Contains(probes[3].Payload, "%3") {
+				t.Errorf("%s double-encoded payload not percent-encoded: %q", c.ctx, probes[3].Payload)
+			}
 		}
 	}
-	for _, ctx := range []string{dalfoxCtxComment, dalfoxCtxUnknown, dalfoxCtxTag} {
+	for _, ctx := range []string{dalfoxCtxComment, dalfoxCtxUnknown, dalfoxCtxTag, dalfoxCtxRCDATA, dalfoxCtxRawText, dalfoxCtxScriptData, dalfoxCtxURLNonNav, dalfoxCtxJSEvent} {
 		if _, ok := dalfoxProbesForContext(ctx, tokenFor); ok {
 			t.Errorf("%s must have no confirmable family", ctx)
 		}
@@ -130,6 +176,47 @@ func TestDalfoxProbesForContextFamilies(t *testing.T) {
 	urlProbes, _ := dalfoxProbesForContext(dalfoxCtxURLDouble, tokenFor)
 	if urlProbes[2].detect != "javascript:alert(1)//tok-v" {
 		t.Errorf("url variant must be the scheme-case variant, got %q", urlProbes[2].Payload)
+	}
+	// Role-aware allowed contexts: script-raw primary counts only in
+	// raw script code; its breakout second/variant also count when
+	// the token lands in element content after </script>. The
+	// JS-string breakout second likewise counts post-breakout.
+	scriptProbes, _ := dalfoxProbesForContext(dalfoxCtxScript, tokenFor)
+	if len(scriptProbes[0].allowed) != 1 || scriptProbes[0].allowed[0] != dalfoxCtxScript {
+		t.Errorf("script-raw primary must count only in script context, got %v", scriptProbes[0].allowed)
+	}
+	hasElement := func(p dalfoxProbe) bool {
+		for _, a := range p.allowed {
+			if a == dalfoxCtxElement {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasElement(scriptProbes[1]) || !hasElement(scriptProbes[2]) {
+		t.Errorf("script breakouts must count post-breakout element tokens: %+v", scriptProbes)
+	}
+	jsProbes, _ := dalfoxProbesForContext(dalfoxCtxJSDouble, tokenFor)
+	if !hasElement(jsProbes[1]) {
+		t.Errorf("js-string breakout second must count post-breakout element, got %v", jsProbes[1].allowed)
+	}
+	if hasElement(jsProbes[0]) {
+		t.Errorf("js-string primary must not count element tokens, got %v", jsProbes[0].allowed)
+	}
+}
+
+func TestDalfoxMaxTargetsProfiles(t *testing.T) {
+	if got := dalfoxMaxTargets(models.ProfileAdvanced, 0); got != 10 {
+		t.Errorf("advanced targets: got %d want 10", got)
+	}
+	if got := dalfoxMaxTargets(models.ProfileUltra, 0); got != 25 {
+		t.Errorf("ultra targets: got %d want 25", got)
+	}
+	if got := dalfoxMaxTargets(models.ProfileDeep, 0); got != 25 {
+		t.Errorf("deep targets: got %d want 25", got)
+	}
+	if got := dalfoxMaxTargets(models.ProfileUltra, 3); got != 3 {
+		t.Errorf("override must win: got %d want 3", got)
 	}
 }
 
@@ -169,6 +256,24 @@ func reflectiveHandler(transform func(string) string) http.HandlerFunc {
 			_, _ = w.Write([]byte(`<html><body><script>var q="` + q + `";</script></body></html>`))
 		case "/xss-url":
 			_, _ = w.Write([]byte(`<html><body><a href="` + q + `">link</a></body></html>`))
+		case "/title":
+			_, _ = w.Write([]byte(`<html><head><title>Results for ` + q + `</title></head><body>x</body></html>`))
+		case "/textarea":
+			_, _ = w.Write([]byte(`<html><body><textarea>` + q + `</textarea></body></html>`))
+		case "/img-src":
+			_, _ = w.Write([]byte(`<html><body><img src="` + q + `"></body></html>`))
+		case "/script-src":
+			_, _ = w.Write([]byte(`<html><body><script src="` + q + `"></script></body></html>`))
+		case "/script-json":
+			_, _ = w.Write([]byte(`<html><body><script type="application/json">{"q":"` + q + `"}</script></body></html>`))
+		case "/event-handler":
+			_, _ = w.Write([]byte(`<html><body><button onclick="show('` + q + `')">x</button></body></html>`))
+		case "/script-raw":
+			_, _ = w.Write([]byte(`<html><body><script>var q=` + q + `;</script></body></html>`))
+		case "/quoted-gt":
+			_, _ = w.Write([]byte(`<html><body><input value="x>y ` + q + `"></body></html>`))
+		case "/long-title":
+			_, _ = w.Write([]byte(`<html><head><title>` + strings.Repeat("x", 500) + q + `</title></head></html>`))
 		default:
 			_, _ = w.Write([]byte(`<html><body><p>hi ` + q + `</p></body></html>`))
 		}
@@ -269,7 +374,133 @@ func TestDalfoxEmbeddedSingleSignalStaysCandidate(t *testing.T) {
 	if !strings.Contains(f.Title, "Reflected XSS candidate") {
 		t.Fatalf("single-signal must stay candidate, got %q", f.Title)
 	}
-	if !strings.Contains(f.Evidence.Observed, "second-signal corroboration incomplete") {
+	if !strings.Contains(f.Evidence.Observed, "distinct-payload corroboration incomplete") {
 		t.Fatalf("candidate evidence must record incomplete corroboration: %q", f.Evidence.Observed)
+	}
+}
+
+// TestDalfoxEmbeddedCandidateOnlySinks is the false-confirmation
+// regression suite: sinks whose reflection position never executes
+// injected markup/JS/URL must never produce a CONFIRMED finding,
+// however faithfully they reflect every probe.
+func TestDalfoxEmbeddedCandidateOnlySinks(t *testing.T) {
+	for _, path := range []string{
+		"/title?q=anpu",
+		"/textarea?q=anpu",
+		"/img-src?q=anpu",
+		"/script-src?q=anpu",
+		"/script-json?q=anpu",
+		"/event-handler?q=anpu",
+		"/long-title?q=anpu",
+	} {
+		t.Run(path, func(t *testing.T) {
+			srv := httptest.NewServer(reflectiveHandler(nil))
+			defer srv.Close()
+			findings := runDalfoxEmbedded(t, srv.URL, path)
+			for _, f := range findings {
+				if strings.Contains(f.Title, "Reflected XSS confirmed") {
+					t.Fatalf("%s: candidate-only sink fabricated a CONFIRMED finding: %+v", path, f)
+				}
+				if f.Severity == models.SeverityHigh && f.Confidence == models.ConfidenceHigh {
+					t.Fatalf("%s: candidate-only sink emitted High/High: %+v", path, f)
+				}
+			}
+		})
+	}
+}
+
+// TestDalfoxEmbeddedQuotedGtAttrSink: a '>' inside a quoted attribute
+// value must not flip classification to element-content. The sink
+// legitimately confirms as ATTRIBUTE only if the breakout probes
+// genuinely close the attribute; an element-confirmed finding here
+// would be the fabricated-confirmation defect.
+func TestDalfoxEmbeddedQuotedGtAttrSink(t *testing.T) {
+	srv := httptest.NewServer(reflectiveHandler(nil))
+	defer srv.Close()
+	findings := runDalfoxEmbedded(t, srv.URL, "/quoted-gt?q=anpu")
+	for _, f := range findings {
+		if strings.Contains(f.Title, "Reflected XSS confirmed") &&
+			!strings.Contains(f.Evidence.Observed, dalfoxCtxAttrDouble+" context") {
+			t.Fatalf("quoted-> sink must not confirm as element-content: %+v", f)
+		}
+	}
+}
+
+// TestDalfoxEmbeddedScriptRawConfirms: raw JS code position confirms
+// via the repaired role-aware matrix (code-alert primary in script
+// context + script-breakout second counted post-breakout).
+func TestDalfoxEmbeddedScriptRawConfirms(t *testing.T) {
+	srv := httptest.NewServer(reflectiveHandler(nil))
+	defer srv.Close()
+	findings := runDalfoxEmbedded(t, srv.URL, "/script-raw?q=anpu")
+	var confirmed *models.Finding
+	for i := range findings {
+		if strings.Contains(findings[i].Title, "Reflected XSS confirmed") {
+			confirmed = &findings[i]
+		}
+	}
+	if confirmed == nil {
+		t.Fatalf("script-raw sink must confirm via repaired roles, got %+v", findings)
+	}
+	if !strings.Contains(confirmed.Evidence.Observed, "primary:code-alert") ||
+		!strings.Contains(confirmed.Evidence.Observed, "second:script-breakout-svg") {
+		t.Fatalf("script-raw evidence must name counted roles: %q", confirmed.Evidence.Observed)
+	}
+}
+
+// TestDalfoxEmbeddedJSStringEvidenceRoles: the JS-string fixture
+// confirmation counts the script-breakout second probe (post-breakout
+// token) among its distinct payloads; evidence must say so.
+func TestDalfoxEmbeddedJSStringEvidenceRoles(t *testing.T) {
+	srv := httptest.NewServer(reflectiveHandler(nil))
+	defer srv.Close()
+	findings := runDalfoxEmbedded(t, srv.URL, "/xss-js?q=anpu")
+	var confirmed *models.Finding
+	for i := range findings {
+		if strings.Contains(findings[i].Title, "Reflected XSS confirmed") {
+			confirmed = &findings[i]
+		}
+	}
+	if confirmed == nil {
+		t.Fatalf("expected confirmed JS-string finding, got %+v", findings)
+	}
+	if !strings.Contains(confirmed.Evidence.Observed, "second:script-breakout-svg") {
+		t.Fatalf("JS evidence must count breakout second role: %q", confirmed.Evidence.Observed)
+	}
+}
+
+// TestDalfoxEmbeddedPanicRecoveryPerParam: a nil Target panics inside
+// the per-parameter unit (finding construction dereferences it); the
+// stage must recover per parameter, preserve its (empty) results,
+// warn, and never propagate the panic.
+func TestDalfoxEmbeddedPanicRecoveryPerParam(t *testing.T) {
+	srv := httptest.NewServer(reflectiveHandler(nil))
+	defer srv.Close()
+	ledger := anpuhttp.NewLedger(100000)
+	ledger.SetCap("Dalfox", 180)
+	sc := &scanner.ScanContext{
+		Target:     nil,
+		Ledger:     ledger,
+		StageLabel: "Dalfox",
+		Config:     models.ScanConfig{Target: srv.URL, Profile: models.ProfileAdvanced},
+		Endpoints:  []models.Endpoint{{URL: srv.URL + "/search?q=anpu&r=anpu", Category: models.EndpointPage}},
+	}
+	s := NewDalfoxScannerWithClient(anpuhttp.NewClientWithLocalNetworkAllowed(true))
+	s.BinaryPath = filepath.Join(t.TempDir(), "dalfox-nonexistent")
+	res, err := s.Run(context.Background(), sc)
+	if err != nil {
+		t.Fatalf("Run must recover per-parameter panics, got err %v", err)
+	}
+	if len(res.Findings) != 0 {
+		t.Fatalf("panicking units must yield no findings, got %+v", res.Findings)
+	}
+	warned := false
+	for _, w := range res.Warnings {
+		if strings.Contains(w, "skipped after panic") {
+			warned = true
+		}
+	}
+	if !warned {
+		t.Fatalf("expected per-parameter panic warnings, got %v", res.Warnings)
 	}
 }

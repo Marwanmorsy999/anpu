@@ -37,7 +37,7 @@ Tiers used by this harness, in decreasing strength of claim:
 | --- | --- | --- | --- |
 | claim-grade | fixture `safe` | 5 (`--runs-safe 5`, the default) | Majority (`>=3/5`) median verdicts may support a claim. |
 | false-positive probe | control `safe` | 1 | Single-run probe of findings on a hardened page with no planted signals; never claim-grade. |
-| indicative only | fixture `advanced` | 1 | Single run shown for context; **never claim-grade**. |
+| indicative only | fixture `advanced` | 1 | Single run shown for context; **never claim-grade** (spike-era tiering; the later dated Reflected-XSS sharpening section below reports a claim-grade 5-run advanced tier for its new signals). |
 
 Fixture request counting is opt-in in the fixture itself:
 `tests/bench/server.py` appends one JSON line `{ts, method, path}` per
@@ -641,3 +641,41 @@ for a reflecting parameter).
   claim-grade for the new signals. The safe check was a single
   run (indicative), and no ultra run was measured for this
   section.
+
+**Fix-round addendum (2026-12-10, same day).** Review found the
+classifier could fabricate confirmations in contexts that merely
+looked confirmable: its default fallback returned element-content,
+and quoted `>` in attribute values, RCDATA/raw-text elements,
+non-JS `<script>` types, non-navigational URL attributes, and
+truncated (>400-byte) prefixes all masked as confirmable. The
+classifier was rewritten quote-aware with a positive-evidence rule:
+confirmation now requires an in-window scanned tag/attribute pair,
+a quote-aware closed tag or body region for element content, or an
+in-window `<script>` opener with determined JS type; everything
+else is candidate-only — RCDATA (`<title>`, `<textarea>`), raw text
+(`<style>`, `<xmp>`, `<iframe>`, `<noembed>`, `<noframes>`,
+`<noscript>`, `<plaintext>`), non-JS script data, non-navigational
+URL attributes (only `a[href]`, `area[href]`, `form[action]`,
+`button[formaction]`, `input[formaction]` can confirm), event-handler
+JS (downgraded from confirmable: candidate-only), comments, tag
+position, and unknown/truncated-window reflections. Script-raw was
+repaired role-aware (code-alert primary must land in raw script;
+script-breakout second counts its post-breakout token, as does the
+JS-string breakout second) rather than downgraded; evidence now
+names the distinct probe roles counted, and docs wording says
+"second distinct payload" where independence is weaker. Per-parameter
+panic recovery now preserves already-earned findings. The original
+section above is the pre-fix record and is not rewritten; the
+superseding re-run on the fixed code (same method and isolation,
+advanced 5 runs): all eight signals HIT in 5/5 runs — new signals
+`reflected-xss-attr`, `reflected-xss-js`, and `reflected-xss-url`
+each 5/5, original five each 5/5, verdicts `ok`; findings stable
+at 43 per run; durations 183.3–224.9 s; access-log delta 8,014
+over 5 runs (~1,603/run, vs 8,020/1,604 in the original section —
+same fixture, same verdicts). Safe 1-run regression (indicative):
+`weak-headers` HIT, the other seven signals miss-expected, 12
+findings, request profile unchanged from the pre-fix safe run —
+no dalfox payload requests under safe. The gated
+`docs/benchmark.md` table was regenerated via `--refresh-docs`;
+verdict rows are unchanged (the diff is the provenance line plus
+prose fixes).

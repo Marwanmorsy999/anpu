@@ -90,7 +90,7 @@ signals:
 
   # New reflected-XSS families (2026-12-10): the title rule requires
   # a CONFIRMED embedded-dalfox finding (baseline + encoded/inert
-  # control + second independent signal), not any XSS-titled finding
+  # control + second distinct payload), not any XSS-titled finding
   # from the Active engine. These signals therefore measure the
   # embedded fallback path specifically: with an external dalfox
   # binary installed the embedded path does not run and they MISS by

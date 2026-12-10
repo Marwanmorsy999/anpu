@@ -9,39 +9,76 @@
 // parameter:
 //
 //  1. Baseline: a benign unique marker value reflects verbatim and its
-//     reflection context is classified (see classifyDalfoxReflectionContext).
+//     reflection context is classified as CONFIRMABLE (see the context
+//     table below; classification requires positive in-window evidence).
 //  2. Probes: at least two DISTINCT context-appropriate payloads from
 //     the family for that context reflect unencoded in the expected
-//     context (primary + a second independent signal: a different
-//     payload construction, a case/whitespace variant, or a
-//     double-encoding variant that a double-decoding sink renders raw).
+//     context. Distinctness is by probe role (primary / second /
+//     variant / double-encoded): a different construction (e.g. a
+//     script-breakout probe) is a stronger second signal than a
+//     case/whitespace variant of the primary breakout, and the
+//     finding evidence records exactly which role:name probes counted.
 //  3. Control: an encoded/neutralized variant of the primary payload
-//     (HTML-entity encoded; an inert https URL for URL-attribute
-//     contexts, where the payload carries no markup to encode) was
-//     actually requested and its response does NOT contain any reflected
-//     probe payload raw. That proves the sink is not merely echoing the
-//     probe strings back from page chrome and that markup-bearing
-//     reflection is specific to the raw forms.
+//     (HTML-entity encoded, or an inert marker/URL where the primary
+//     carries no markup to encode) was actually requested and its
+//     response does NOT contain any reflected probe payload raw.
 //
 // Anything weaker — a single reflected payload, a reflected baseline
-// with no probe, a missing/failed control, an unclassifiable context —
-// stays a CANDIDATE (Medium/Medium, exactly the pre-corroboration
-// embedded-dalfox finding shape) or produces no finding. Single-payload
-// reflection therefore never drives the grade on its own.
+// with no probe, a missing/failed control, a candidate-only or
+// unclassifiable context — stays a CANDIDATE (Medium/Medium; candidate
+// titles and tier are identical to the pre-corroboration embedded-dalfox
+// findings) or produces no finding. Single-payload reflection therefore
+// never drives the grade on its own. The candidate-only fallback path
+// sends one generic markup payload; that fallback can only ever produce
+// a candidate, never a confirmation.
 //
-// Context classification is deliberately dependency-free: it looks at
-// up to 400 bytes before the first marker occurrence and decides
-// body vs attribute (double/single/unquoted) vs URL attribute
-// (href/src/action/formaction) vs JS string (script block or event
-// handler attribute) vs raw script vs HTML comment by scanning the
-// HTML around the marker. Limits (documented, accepted): first
-// occurrence only; no DOM parsing, so SVG/MathML foreign content,
-// CDATA, template literals with ${} nesting, JS regex literals, and
-// quotes inside JS comments/regexes can misclassify; attribute quote
-// detection takes the first character after '='; 400-byte lookback.
-// Misclassification degrades to candidate tier or a missed family, never
-// to a fabricated confirmed finding, because confirmation also needs
-// two payloads reflecting in the classified context.
+// Context classification is deliberately dependency-free: it scans up
+// to 400 bytes before the first marker occurrence with a quote-aware
+// tag scanner. CONFIRMABLE contexts (confirmation possible):
+//
+//   - element-content: entered body text with positive in-window
+//     evidence (a quote-aware closed tag, or a <body>/<html> region
+//     entered in-window; a truncated window with neither is UNKNOWN).
+//   - attribute-{double,single,unquoted}: inside a generic attribute
+//     value, found by the in-tag scan in-window.
+//   - url-attribute-{double,single,unquoted}: ONLY the navigational
+//     allowlist pairs a[href], area[href], form[action],
+//     button[formaction], input[formaction].
+//   - js-string-{double,single,backtick} and script (raw JS code):
+//     inside a <script> in-window whose type is absent/empty, a
+//     JavaScript MIME type, or module.
+//
+// CANDIDATE-ONLY contexts (a candidate finding is possible, a
+// confirmation never is — the sink position does not execute injected
+// markup/JS/URL as such):
+//
+//   - rcdata: inside <title> / <textarea> (RCDATA: tags are text).
+//   - rawtext: inside <style>, <xmp>, <iframe>, <noembed>, <noframes>,
+//     <noscript>, <plaintext> (raw text until the matching close tag).
+//   - script-data: inside a <script> whose type is present and not
+//     JavaScript (application/json, importmap, text/plain, …), or in
+//     the opening tag attributes of a <script>/RCDATA/raw-text element.
+//   - url-attribute-nonnav: URL-bearing attributes outside the
+//     navigational allowlist (<img src>, <script src>, <link href>,
+//     <iframe src>, <video src>, <blockquote cite>, <object data>, …).
+//   - js-event-attribute: inside an event-handler attribute value
+//     (on*), whether in JS code or a JS string there. Browsers
+//     entity-decode handler attribute values before running them, so
+//     an entity-encoded control does not neutralize there, and the
+//     code-position primary carries no encodable markup at all.
+//   - html-comment, tag (tag-name / between-attributes position), and
+//     unknown (marker absent, or window truncated with no in-window
+//     context opener/closer evidence).
+//
+// Limits (documented, accepted): first marker occurrence only; no DOM
+// parsing, so SVG/MathML foreign content, CDATA, template literals
+// with ${} nesting, JS regex literals, and quotes inside JS
+// comments/regexes can misclassify *between* contexts; the design
+// rule that keeps that from fabricating confirmations is that every
+// confirmable result requires positive in-window evidence (a scanned
+// tag/attribute pair, a closed tag or body region for element
+// content, an in-window <script> opener with a determined JS type),
+// and everything else degrades to a candidate-only kind or UNKNOWN.
 package integrations
 
 import (
@@ -53,30 +90,34 @@ import (
 )
 
 // Reflection contexts returned by classifyDalfoxReflectionContext.
+// Confirmable kinds are listed first; candidate-only kinds follow.
 const (
-	dalfoxCtxElement        = "element-content"
-	dalfoxCtxAttrDouble     = "attribute-double"
-	dalfoxCtxAttrSingle     = "attribute-single"
-	dalfoxCtxAttrUnquoted   = "attribute-unquoted"
-	dalfoxCtxURLDouble      = "url-attribute-double"
-	dalfoxCtxURLSingle      = "url-attribute-single"
-	dalfoxCtxURLUnquoted    = "url-attribute-unquoted"
-	dalfoxCtxJSDouble       = "js-string-double"
-	dalfoxCtxJSSingle       = "js-string-single"
-	dalfoxCtxJSBacktick     = "js-string-backtick"
-	dalfoxCtxScript         = "script"
-	dalfoxCtxJSAttrDouble   = "js-attribute-double"
-	dalfoxCtxJSAttrSingle   = "js-attribute-single"
-	dalfoxCtxJSAttrUnquoted = "js-attribute-unquoted"
-	dalfoxCtxComment        = "html-comment"
-	dalfoxCtxTag            = "tag"
-	dalfoxCtxUnknown        = "unknown"
+	dalfoxCtxElement      = "element-content"
+	dalfoxCtxAttrDouble   = "attribute-double"
+	dalfoxCtxAttrSingle   = "attribute-single"
+	dalfoxCtxAttrUnquoted = "attribute-unquoted"
+	dalfoxCtxURLDouble    = "url-attribute-double"
+	dalfoxCtxURLSingle    = "url-attribute-single"
+	dalfoxCtxURLUnquoted  = "url-attribute-unquoted"
+	dalfoxCtxJSDouble     = "js-string-double"
+	dalfoxCtxJSSingle     = "js-string-single"
+	dalfoxCtxJSBacktick   = "js-string-backtick"
+	dalfoxCtxScript       = "script"
+	dalfoxCtxRCDATA       = "rcdata"
+	dalfoxCtxRawText      = "rawtext"
+	dalfoxCtxScriptData   = "script-data"
+	dalfoxCtxURLNonNav    = "url-attribute-nonnav"
+	dalfoxCtxJSEvent      = "js-event-attribute"
+	dalfoxCtxComment      = "html-comment"
+	dalfoxCtxTag          = "tag"
+	dalfoxCtxUnknown      = "unknown"
 )
 
 // dalfoxMaxParamsPerTarget bounds embedded-fallback parameters tested
-// per target URL (sorted by name, deterministic). The Active engine
-// still tests every parameter vector individually; this cap only
-// bounds the dalfox embedded corroboration matrix.
+// per target URL (sorted by name, deterministic — parameters beyond
+// the alphabetically first three are not tested by this fallback; the
+// Active engine still tests every parameter vector individually).
+// This cap only bounds the dalfox embedded corroboration matrix.
 const dalfoxMaxParamsPerTarget = 3
 
 // dalfoxMaxMinedParamsPerPage bounds corroboration attempts per mined
@@ -86,7 +127,8 @@ const dalfoxMaxMinedParamsPerPage = 3
 // dalfoxCorroborated is the pure confirmation predicate (unit-tested
 // without HTTP). distinctSignals counts distinct probe roles
 // (primary/second/variant/double-encoded) reflected unencoded in the
-// expected context; confirmation needs at least two.
+// expected context; confirmation needs at least two AND a confirmable
+// baseline context.
 func dalfoxCorroborated(baselineReflected bool, baselineContext string, distinctSignals int, controlAttempted, controlClean bool) bool {
 	if !baselineReflected || distinctSignals < 2 || !controlAttempted || !controlClean {
 		return false
@@ -95,17 +137,17 @@ func dalfoxCorroborated(baselineReflected bool, baselineContext string, distinct
 }
 
 // dalfoxConfirmableContext reports whether a baseline context can ever
-// support a confirmed finding. Comment/tag/unknown reflections are
-// candidate-only (or no finding): markup there is not executed by a
-// browser as HTML/JS/URL in the classified position.
+// support a confirmed finding. Candidate-only kinds (RCDATA, raw
+// text, script data, non-navigational URL attributes, event-handler
+// JS, comments, tag position, unknown) return false: markup reflected
+// there is not executed by a browser as HTML/JS/URL in that position.
 func dalfoxConfirmableContext(ctx string) bool {
 	switch ctx {
 	case dalfoxCtxElement,
 		dalfoxCtxAttrDouble, dalfoxCtxAttrSingle, dalfoxCtxAttrUnquoted,
 		dalfoxCtxURLDouble, dalfoxCtxURLSingle, dalfoxCtxURLUnquoted,
 		dalfoxCtxJSDouble, dalfoxCtxJSSingle, dalfoxCtxJSBacktick,
-		dalfoxCtxScript,
-		dalfoxCtxJSAttrDouble, dalfoxCtxJSAttrSingle, dalfoxCtxJSAttrUnquoted:
+		dalfoxCtxScript:
 		return true
 	}
 	return false
@@ -162,141 +204,368 @@ func dalfoxJSContextForQuote(q byte) string {
 	return dalfoxCtxUnknown
 }
 
-// dalfoxCurrentAttr scans an unterminated tag (from '<' to the marker)
-// and returns the attribute whose value contains the end of tag: its
-// lowercased name, opening quote (0 when unquoted), and the value text
-// before the marker. inAttr is false when the marker sits in tag-name
-// or between-attributes position. Quoted values may contain '=' and
-// spaces; unquoted values end at whitespace.
-func dalfoxCurrentAttr(tag string) (attr string, quote byte, value string, inAttr bool) {
-	i := 1 // skip '<'
-	// Tag name.
-	for i < len(tag) && tag[i] != ' ' && tag[i] != '\t' && tag[i] != '\n' && tag[i] != '\r' && tag[i] != '/' {
+func dalfoxIsSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'
+}
+
+// dalfoxTagParse is the result of scanning one tag starting at '<' in
+// an already-lowercased document prefix. attrs holds first-occurrence
+// attribute values. When the tag is unterminated at the end of the
+// prefix (the marker sits inside it), curAttr/curQuote/curValue
+// describe the attribute value containing the marker (curAttr empty
+// when the marker is in tag-name or between-attributes position).
+type dalfoxTagParse struct {
+	name       string
+	closing    bool
+	attrs      map[string]string
+	end        int // index just past '>' when terminated; len(s) otherwise
+	terminated bool
+	curAttr    string
+	curQuote   byte
+	curValue   string
+}
+
+// parseDalfoxTag scans one tag quote-aware: '>' / '<' / '=' inside a
+// quoted attribute value do not end the tag or start a new attribute.
+// Unquoted values run to whitespace or '>'.
+func parseDalfoxTag(s string, lt int) dalfoxTagParse {
+	out := dalfoxTagParse{attrs: map[string]string{}, end: len(s)}
+	i := lt + 1
+	if i < len(s) && s[i] == '/' {
+		out.closing = true
 		i++
 	}
-	for i < len(tag) {
-		for i < len(tag) && (tag[i] == ' ' || tag[i] == '\t' || tag[i] == '\n' || tag[i] == '\r' || tag[i] == '/') {
+	nameStart := i
+	for i < len(s) && ((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= '0' && s[i] <= '9') || s[i] == '-' || s[i] == ':') {
+		i++
+	}
+	out.name = s[nameStart:i]
+	for i < len(s) {
+		for i < len(s) && (dalfoxIsSpace(s[i]) || s[i] == '/') {
 			i++
 		}
-		if i >= len(tag) {
-			return "", 0, "", false
+		if i >= len(s) {
+			return out // unterminated, between attributes
 		}
-		nameStart := i
-		for i < len(tag) && tag[i] != '=' && tag[i] != ' ' && tag[i] != '\t' && tag[i] != '\n' && tag[i] != '\r' {
+		if s[i] == '>' {
+			out.terminated = true
+			out.end = i + 1
+			return out
+		}
+		aStart := i
+		for i < len(s) && s[i] != '=' && !dalfoxIsSpace(s[i]) && s[i] != '>' && s[i] != '/' {
 			i++
 		}
-		name := tag[nameStart:i]
-		for i < len(tag) && (tag[i] == ' ' || tag[i] == '\t' || tag[i] == '\n' || tag[i] == '\r') {
+		if aStart == i {
+			i++ // stray character; guarantee progress
+			continue
+		}
+		aName := s[aStart:i]
+		for i < len(s) && dalfoxIsSpace(s[i]) {
 			i++
 		}
-		if i >= len(tag) {
-			return "", 0, "", false // marker in attribute-name position
+		if i >= len(s) {
+			return out // unterminated, in attribute-name position
 		}
-		if tag[i] != '=' {
-			continue // valueless attribute; parse the next one
+		if s[i] != '=' {
+			if _, ok := out.attrs[aName]; !ok {
+				out.attrs[aName] = ""
+			}
+			continue // valueless attribute
 		}
 		i++
-		for i < len(tag) && (tag[i] == ' ' || tag[i] == '\t' || tag[i] == '\n' || tag[i] == '\r') {
+		for i < len(s) && dalfoxIsSpace(s[i]) {
 			i++
 		}
-		if i >= len(tag) {
-			return name, 0, "", true // marker starts an unquoted value
+		if i >= len(s) {
+			out.curAttr, out.curQuote, out.curValue = aName, 0, ""
+			return out // marker starts an unquoted value
 		}
-		if tag[i] == '"' || tag[i] == '\'' {
-			q := tag[i]
+		if s[i] == '"' || s[i] == '\'' {
+			q := s[i]
 			vstart := i + 1
 			j := vstart
-			for j < len(tag) && tag[j] != q {
+			for j < len(s) && s[j] != q {
 				j++
 			}
-			if j >= len(tag) {
-				return name, q, tag[vstart:], true // unterminated: marker inside
+			val := s[vstart:j]
+			if _, ok := out.attrs[aName]; !ok {
+				out.attrs[aName] = val
 			}
-			i = j + 1 // value closed; continue with next attribute
+			if j >= len(s) {
+				out.curAttr, out.curQuote, out.curValue = aName, q, val
+				return out // marker inside quoted value
+			}
+			i = j + 1
 			continue
 		}
 		vstart := i
-		for i < len(tag) && tag[i] != ' ' && tag[i] != '\t' && tag[i] != '\n' && tag[i] != '\r' {
+		for i < len(s) && !dalfoxIsSpace(s[i]) && s[i] != '>' {
 			i++
 		}
-		if i >= len(tag) {
-			return name, 0, tag[vstart:], true // marker inside unquoted value
+		val := s[vstart:i]
+		if _, ok := out.attrs[aName]; !ok {
+			out.attrs[aName] = val
+		}
+		if i >= len(s) {
+			out.curAttr, out.curQuote, out.curValue = aName, 0, val
+			return out // marker inside unquoted value
 		}
 	}
-	return "", 0, "", false
+	return out
+}
+
+func dalfoxIsRCDATA(name string) bool {
+	return name == "title" || name == "textarea"
+}
+
+func dalfoxIsRawText(name string) bool {
+	switch name {
+	case "style", "xmp", "iframe", "noembed", "noframes", "noscript", "plaintext":
+		return true
+	}
+	return false
+}
+
+// dalfoxScriptTypeIsJS reports whether a <script> with these
+// attributes holds JavaScript. Absent/empty type and type=module are
+// JS; explicit JavaScript MIME types (including legacy versioned
+// text/javascript1.x spellings and parameters after ';') are JS.
+// Anything else present (application/json, importmap, text/plain, …)
+// is inert data: candidate-only.
+func dalfoxScriptTypeIsJS(attrs map[string]string) bool {
+	v, ok := attrs["type"]
+	if !ok {
+		return true
+	}
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return true
+	}
+	if i := strings.Index(v, ";"); i >= 0 {
+		v = strings.TrimSpace(v[:i])
+	}
+	if v == "module" {
+		return true
+	}
+	switch v {
+	case "text/javascript", "application/javascript",
+		"text/ecmascript", "application/ecmascript",
+		"text/jscript", "application/jscript",
+		"text/x-javascript", "application/x-javascript":
+		return true
+	}
+	return strings.HasPrefix(v, "text/javascript") || strings.HasPrefix(v, "application/javascript")
+}
+
+// dalfoxFindCloseTag returns the index of a plausible "</name" close
+// tag at or after from, requiring a name boundary (whitespace, '/',
+// '>', or end of the prefix) after the name; -1 when none.
+func dalfoxFindCloseTag(s string, from int, name string) int {
+	needle := "</" + name
+	for off := 0; ; {
+		idx := strings.Index(s[from+off:], needle)
+		if idx < 0 {
+			return -1
+		}
+		pos := from + off + idx
+		after := pos + len(needle)
+		if after >= len(s) || dalfoxIsSpace(s[after]) || s[after] == '/' || s[after] == '>' {
+			return pos
+		}
+		off = idx + 1
+	}
+}
+
+// dalfoxScanRawText scans raw-text/RCDATA content starting at
+// contentStart. done=true means the marker is inside the element
+// (return ctx) or inside its close tag (dalfoxCtxTag); done=false
+// means the element closed in-window and scanning resumes at next.
+func dalfoxScanRawText(before string, contentStart int, name, kind string) (ctx string, next int, done bool) {
+	closePos := dalfoxFindCloseTag(before, contentStart, name)
+	if closePos < 0 {
+		return kind, 0, true
+	}
+	ctag := parseDalfoxTag(before, closePos)
+	if !ctag.terminated {
+		return dalfoxCtxTag, 0, true
+	}
+	return "", ctag.end, false
+}
+
+func dalfoxIsURLAttr(attr string) bool {
+	switch attr {
+	case "href", "src", "action", "formaction", "cite", "data",
+		"poster", "background", "longdesc", "dynsrc", "lowsrc",
+		"ping", "xlink:href":
+		return true
+	}
+	return false
+}
+
+// dalfoxNavigationalURLPair is the confirmable URL allowlist: only
+// navigation/fetch-triggering URL attributes pairings where a
+// javascript:/data: scheme executes on user activation.
+func dalfoxNavigationalURLPair(tag, attr string) bool {
+	switch tag + "[" + attr + "]" {
+	case "a[href]", "area[href]", "form[action]", "button[formaction]", "input[formaction]":
+		return true
+	}
+	return false
+}
+
+// dalfoxInTagContext classifies a marker inside an unterminated tag.
+func dalfoxInTagContext(tag dalfoxTagParse) string {
+	if tag.curAttr == "" {
+		return dalfoxCtxTag
+	}
+	attr := tag.curAttr
+	if strings.HasPrefix(attr, "on") {
+		// Event-handler JS (code or inner string): candidate-only.
+		// Browsers entity-decode the attribute value before running
+		// it, so an entity-encoded control cannot neutralize, and
+		// the code-position primary carries no encodable markup.
+		return dalfoxCtxJSEvent
+	}
+	suffix := "unquoted"
+	if tag.curQuote == '"' {
+		suffix = "double"
+	} else if tag.curQuote == '\'' {
+		suffix = "single"
+	}
+	if dalfoxIsURLAttr(attr) {
+		if dalfoxNavigationalURLPair(tag.name, attr) {
+			return "url-attribute-" + suffix
+		}
+		return dalfoxCtxURLNonNav
+	}
+	// Attributes of RCDATA/raw-text/script opening tags: once the tag
+	// closes, following content is text/data, so markup breakout
+	// cannot inject an element there.
+	if dalfoxIsRCDATA(tag.name) {
+		return dalfoxCtxRCDATA
+	}
+	if dalfoxIsRawText(tag.name) {
+		return dalfoxCtxRawText
+	}
+	if tag.name == "script" {
+		return dalfoxCtxScriptData
+	}
+	return "attribute-" + suffix
 }
 
 // classifyDalfoxReflectionContext classifies where markerLower sits in
-// bodyLower (both must already be lowercased). It inspects up to 400
-// bytes before the first marker occurrence. See the file header for
-// the classifier limits.
+// bodyLower (both must already be lowercased). It quote-aware scans
+// the up-to-400-byte prefix before the first marker occurrence and
+// returns a confirmable context only on positive in-window evidence
+// (see the file header for the full context table and limits).
 func classifyDalfoxReflectionContext(bodyLower, markerLower string) string {
 	idx := strings.Index(bodyLower, markerLower)
 	if idx < 0 || markerLower == "" {
 		return dalfoxCtxUnknown
 	}
-	start := idx - 400
-	if start < 0 {
-		start = 0
+	truncated := idx > 400
+	start := 0
+	if truncated {
+		start = idx - 400
 	}
 	before := bodyLower[start:idx]
 
-	// HTML comment: last <!-- newer than last -->.
-	if strings.LastIndex(before, "<!--") > strings.LastIndex(before, "-->") {
-		return dalfoxCtxComment
-	}
-
-	// Inside a tag (a '<' with no later '>') the marker is in tag
-	// position: an attribute value (possibly a URL attribute, or JS
-	// code/string inside an event handler attribute) or tag position.
-	// A small tag scanner (not a last-'=' guess, which misreads '='
-	// inside a quoted value such as onclick="q=MARKER") finds the
-	// attribute whose value contains the marker.
-	if lastLT, lastGT := strings.LastIndex(before, "<"), strings.LastIndex(before, ">"); lastLT > lastGT {
-		attr, quote, value, inAttr := dalfoxCurrentAttr(before[lastLT:])
-		if !inAttr {
-			return dalfoxCtxTag
+	sawClosedTag := false
+	sawBody := false
+	i := 0
+	for i < len(before) {
+		if before[i] != '<' {
+			i++
+			continue
 		}
-		suffix := "unquoted"
-		if quote == '"' {
-			suffix = "double"
-		} else if quote == '\'' {
-			suffix = "single"
-		}
-		if strings.HasPrefix(attr, "on") {
-			if jsq := scanJSStringQuote(value); jsq != 0 {
-				return dalfoxJSContextForQuote(jsq)
+		if strings.HasPrefix(before[i:], "<!--") {
+			end := strings.Index(before[i+4:], "-->")
+			if end < 0 {
+				return dalfoxCtxComment
 			}
-			return "js-attribute-" + suffix
+			i += 4 + end + 3
+			continue
 		}
-		if attr == "href" || attr == "src" || attr == "action" || attr == "formaction" {
-			return "url-attribute-" + suffix
+		var c byte
+		if i+1 < len(before) {
+			c = before[i+1]
 		}
-		return "attribute-" + suffix
+		isTagStart := (c >= 'a' && c <= 'z') || c == '/' || c == '!' || c == '?'
+		if !isTagStart {
+			i++
+			continue
+		}
+		tag := parseDalfoxTag(before, i)
+		if !tag.terminated {
+			return dalfoxInTagContext(tag)
+		}
+		if tag.closing {
+			sawClosedTag = true
+			i = tag.end
+			continue
+		}
+		sawClosedTag = true
+		if tag.name == "body" || tag.name == "html" {
+			sawBody = true
+		}
+		switch {
+		case dalfoxIsRCDATA(tag.name):
+			ctx, next, done := dalfoxScanRawText(before, tag.end, tag.name, dalfoxCtxRCDATA)
+			if done {
+				return ctx
+			}
+			i = next
+		case dalfoxIsRawText(tag.name):
+			if tag.name == "plaintext" {
+				return dalfoxCtxRawText
+			}
+			ctx, next, done := dalfoxScanRawText(before, tag.end, tag.name, dalfoxCtxRawText)
+			if done {
+				return ctx
+			}
+			i = next
+		case tag.name == "script":
+			contentStart := tag.end
+			closePos := dalfoxFindCloseTag(before, contentStart, "script")
+			if closePos < 0 {
+				if !dalfoxScriptTypeIsJS(tag.attrs) {
+					return dalfoxCtxScriptData
+				}
+				if jsq := scanJSStringQuote(before[contentStart:]); jsq != 0 {
+					return dalfoxJSContextForQuote(jsq)
+				}
+				return dalfoxCtxScript
+			}
+			ctag := parseDalfoxTag(before, closePos)
+			if !ctag.terminated {
+				return dalfoxCtxTag
+			}
+			i = ctag.end
+		default:
+			i = tag.end
+		}
 	}
 
-	// Inside a <script> block (opening tag newer than any close):
-	// JS string state at the marker decides string vs raw code.
-	if open, close := strings.LastIndex(before, "<script"), strings.LastIndex(before, "</script"); open > close {
-		content := before
-		if gt := strings.Index(before[open:], ">"); gt >= 0 {
-			content = before[open+gt+1:]
-		}
-		if jsq := scanJSStringQuote(content); jsq != 0 {
-			return dalfoxJSContextForQuote(jsq)
-		}
-		return dalfoxCtxScript
+	// Marker reached in text mode. Element-content confirmation needs
+	// positive in-window evidence: a fully scanned prefix, a closed
+	// tag, or a <body>/<html> region entered in-window. A truncated
+	// window with none of those is UNKNOWN (candidate-only) — an
+	// opener outside the window (e.g. <title>) cannot be ruled out.
+	if !truncated || sawClosedTag || sawBody {
+		return dalfoxCtxElement
 	}
-
-	return dalfoxCtxElement
+	return dalfoxCtxUnknown
 }
 
 // dalfoxProbe is one context-appropriate payload. Payload is sent as
 // the parameter value (transport URL-encoding is applied by
 // url.Values on the client and decoded once by the server — that
-// standard decode is part of every probe). detectLower is the literal
+// standard decode is part of every probe). detect is the literal
 // payload lowercased; allowed lists probe-response contexts that
-// count as "reflected in the expected context".
+// count as "reflected in the expected context" for THIS probe role
+// (role-aware: e.g. a script-breakout probe legitimately lands its
+// token in element content after it closes the script element).
 type dalfoxProbe struct {
 	Role    string // primary | second | variant | double-encoded
 	Name    string
@@ -322,98 +591,87 @@ func (p dalfoxProbe) reflectedInContext(bodyLower string) bool {
 	return false
 }
 
-// dalfoxProbeTemplates are payload templates per family, with TOKEN
-// replaced by a per-probe unique token. Families: html-body,
-// html-attribute (per quote), js-string (per quote), script-raw,
-// js-attribute (event handler code), url-attribute. The
-// double-encoded probe is derived from the primary at build time.
-var dalfoxTemplates = map[string][]struct{ role, name, tmpl string }{
+type dalfoxProbeTemplate struct {
+	role, name, tmpl string
+	allowed          []string
+}
+
+var dalfoxURLAllowed = []string{dalfoxCtxURLDouble, dalfoxCtxURLSingle, dalfoxCtxURLUnquoted}
+var dalfoxScriptBreakoutAllowed = []string{dalfoxCtxScript, dalfoxCtxJSDouble, dalfoxCtxJSSingle, dalfoxCtxJSBacktick, dalfoxCtxElement}
+
+// dalfoxTemplates are payload templates per family, with TOKEN
+// replaced by a per-probe unique token. Candidate-only contexts have
+// no family here (they use the candidate-only fallback probe).
+var dalfoxTemplates = map[string][]dalfoxProbeTemplate{
 	"html-body": {
-		{"primary", "svg-onload", "<svg/onload=alert(1)>TOKEN"},
-		{"second", "img-onerror", "<img src=x onerror=alert(1)>TOKEN"},
-		{"variant", "svg-tab-space", "<svg\t/onload = alert(1)>TOKEN"},
+		{"primary", "svg-onload", "<svg/onload=alert(1)>TOKEN", []string{dalfoxCtxElement}},
+		{"second", "img-onerror", "<img src=x onerror=alert(1)>TOKEN", []string{dalfoxCtxElement}},
+		{"variant", "svg-tab-space", "<svg\t/onload = alert(1)>TOKEN", []string{dalfoxCtxElement}},
 	},
 	"script-raw": {
-		{"primary", "script-breakout-svg", "</script><svg/onload=alert(1)>TOKEN"},
-		{"second", "code-alert", ";alert(1);//TOKEN"},
-		{"variant", "script-breakout-case", "</ScRiPt><svg/onload=alert(1)>TOKEN"},
+		{"primary", "code-alert", ";alert(1);//TOKEN", []string{dalfoxCtxScript}},
+		{"second", "script-breakout-svg", "</script><svg/onload=alert(1)>TOKEN", dalfoxScriptBreakoutAllowed},
+		{"variant", "script-breakout-case", "</ScRiPt><svg/onload=alert(1)>TOKEN", dalfoxScriptBreakoutAllowed},
 	},
 	"url-attribute": {
-		{"primary", "javascript-scheme", "javascript:alert(1)//TOKEN"},
-		{"second", "data-text-html", "data:text/html,<svg/onload=alert(1)>TOKEN"},
-		{"variant", "scheme-case", "JaVaScRiPt:alert(1)//TOKEN"},
+		{"primary", "javascript-scheme", "javascript:alert(1)//TOKEN", dalfoxURLAllowed},
+		{"second", "data-text-html", "data:text/html,<svg/onload=alert(1)>TOKEN", dalfoxURLAllowed},
+		{"variant", "scheme-case", "JaVaScRiPt:alert(1)//TOKEN", dalfoxURLAllowed},
 	},
 }
 
-func dalfoxAttrTemplates(q string) []struct{ role, name, tmpl string } {
-	return []struct{ role, name, tmpl string }{
-		{"primary", "attr-breakout-svg", q + "><svg/onload=alert(1)>TOKEN"},
-		{"second", "attr-event-handler", q + " onfocus=alert(1) autofocus=" + q + "TOKEN"},
-		{"variant", "attr-breakout-img", q + " ><img src=x onerror=alert(1)>TOKEN"},
+func dalfoxAttrTemplates(q, ctx string) []dalfoxProbeTemplate {
+	return []dalfoxProbeTemplate{
+		{"primary", "attr-breakout-svg", q + "><svg/onload=alert(1)>TOKEN", []string{ctx}},
+		{"second", "attr-event-handler", q + " onfocus=alert(1) autofocus=" + q + "TOKEN", []string{ctx}},
+		{"variant", "attr-breakout-img", q + " ><img src=x onerror=alert(1)>TOKEN", []string{ctx}},
 	}
 }
 
-func dalfoxAttrUnquotedTemplates() []struct{ role, name, tmpl string } {
-	return []struct{ role, name, tmpl string }{
-		{"primary", "attr-breakout-svg", "><svg/onload=alert(1)>TOKEN"},
-		{"second", "attr-breakout-img", "><img src=x onerror=alert(1)>TOKEN"},
-		{"variant", "attr-case-space", "><SVG/onload = alert(1)>TOKEN"},
+func dalfoxAttrUnquotedTemplates() []dalfoxProbeTemplate {
+	return []dalfoxProbeTemplate{
+		{"primary", "attr-breakout-svg", "><svg/onload=alert(1)>TOKEN", []string{dalfoxCtxAttrUnquoted}},
+		{"second", "attr-breakout-img", "><img src=x onerror=alert(1)>TOKEN", []string{dalfoxCtxAttrUnquoted}},
+		{"variant", "attr-case-space", "><SVG/onload = alert(1)>TOKEN", []string{dalfoxCtxAttrUnquoted}},
 	}
 }
 
-func dalfoxJSTemplates(q string) []struct{ role, name, tmpl string } {
-	return []struct{ role, name, tmpl string }{
-		{"primary", "js-string-breakout", q + ";alert(1);//TOKEN"},
-		{"second", "script-breakout-svg", "</script><svg/onload=alert(1)>TOKEN"},
-		{"variant", "js-string-space", q + " ; alert(1) ; //TOKEN"},
+func dalfoxJSTemplates(q, jsCtx string) []dalfoxProbeTemplate {
+	return []dalfoxProbeTemplate{
+		{"primary", "js-string-breakout", q + ";alert(1);//TOKEN", []string{jsCtx}},
+		{"second", "script-breakout-svg", "</script><svg/onload=alert(1)>TOKEN", dalfoxScriptBreakoutAllowed},
+		{"variant", "js-string-space", q + " ; alert(1) ; //TOKEN", []string{jsCtx}},
 	}
 }
 
-func dalfoxJSAttrTemplates() []struct{ role, name, tmpl string } {
-	return []struct{ role, name, tmpl string }{
-		{"primary", "event-code-alert", ";alert(1);//TOKEN"},
-		{"second", "event-comma-alert", ",alert(1),x='TOKEN"},
-		{"variant", "event-block-comment", ";alert(1)/*TOKEN*/"},
-	}
-}
-
-// dalfoxProbesForContext builds the probe matrix for a baseline
-// context. tokenFor must return a distinct token per call. The
-// returned slice order is primary, second, variant, double-encoded.
+// dalfoxProbesForContext builds the probe matrix for a CONFIRMABLE
+// baseline context. tokenFor must return a distinct token per call.
+// Order is primary, second, variant, and — only when the primary
+// actually has percent-encodable markup — a double-encoded probe
+// derived from the primary (a code-context primary like
+// ";alert(1);//TOKEN" percent-encodes to itself, so no such probe is
+// emitted rather than counting the primary twice).
 func dalfoxProbesForContext(ctx string, tokenFor func(role string) string) ([]dalfoxProbe, bool) {
-	var templates []struct{ role, name, tmpl string }
-	var allowed []string
+	var templates []dalfoxProbeTemplate
 	switch ctx {
 	case dalfoxCtxElement:
 		templates = dalfoxTemplates["html-body"]
-		allowed = []string{dalfoxCtxElement}
 	case dalfoxCtxAttrDouble:
-		templates = dalfoxAttrTemplates(`"`)
-		allowed = []string{dalfoxCtxAttrDouble, dalfoxCtxElement}
+		templates = dalfoxAttrTemplates(`"`, dalfoxCtxAttrDouble)
 	case dalfoxCtxAttrSingle:
-		templates = dalfoxAttrTemplates(`'`)
-		allowed = []string{dalfoxCtxAttrSingle, dalfoxCtxElement}
+		templates = dalfoxAttrTemplates(`'`, dalfoxCtxAttrSingle)
 	case dalfoxCtxAttrUnquoted:
 		templates = dalfoxAttrUnquotedTemplates()
-		allowed = []string{dalfoxCtxAttrUnquoted, dalfoxCtxElement}
 	case dalfoxCtxURLDouble, dalfoxCtxURLSingle, dalfoxCtxURLUnquoted:
 		templates = dalfoxTemplates["url-attribute"]
-		allowed = []string{dalfoxCtxURLDouble, dalfoxCtxURLSingle, dalfoxCtxURLUnquoted}
 	case dalfoxCtxJSDouble:
-		templates = dalfoxJSTemplates(`"`)
-		allowed = []string{dalfoxCtxJSDouble, dalfoxCtxJSSingle, dalfoxCtxJSBacktick, dalfoxCtxScript}
+		templates = dalfoxJSTemplates(`"`, dalfoxCtxJSDouble)
 	case dalfoxCtxJSSingle:
-		templates = dalfoxJSTemplates(`'`)
-		allowed = []string{dalfoxCtxJSSingle, dalfoxCtxJSDouble, dalfoxCtxJSBacktick, dalfoxCtxScript}
+		templates = dalfoxJSTemplates(`'`, dalfoxCtxJSSingle)
 	case dalfoxCtxJSBacktick:
-		templates = dalfoxJSTemplates("`")
-		allowed = []string{dalfoxCtxJSBacktick, dalfoxCtxJSDouble, dalfoxCtxJSSingle, dalfoxCtxScript}
+		templates = dalfoxJSTemplates("`", dalfoxCtxJSBacktick)
 	case dalfoxCtxScript:
 		templates = dalfoxTemplates["script-raw"]
-		allowed = []string{dalfoxCtxScript, dalfoxCtxJSDouble, dalfoxCtxJSSingle, dalfoxCtxJSBacktick}
-	case dalfoxCtxJSAttrDouble, dalfoxCtxJSAttrSingle, dalfoxCtxJSAttrUnquoted:
-		templates = dalfoxJSAttrTemplates()
-		allowed = []string{dalfoxCtxJSAttrDouble, dalfoxCtxJSAttrSingle, dalfoxCtxJSAttrUnquoted}
 	default:
 		return nil, false
 	}
@@ -422,7 +680,7 @@ func dalfoxProbesForContext(ctx string, tokenFor func(role string) string) ([]da
 		payload := strings.ReplaceAll(t.tmpl, "TOKEN", tokenFor(t.role))
 		probes = append(probes, dalfoxProbe{
 			Role: t.role, Name: t.name, Payload: payload,
-			detect: strings.ToLower(payload), allowed: allowed,
+			detect: strings.ToLower(payload), allowed: t.allowed,
 		})
 	}
 	// Double-encoding variant, derived from the primary: the literal
@@ -432,11 +690,13 @@ func dalfoxProbesForContext(ctx string, tokenFor func(role string) string) ([]da
 	// this probe simply misses there. It never counts unless the raw
 	// payload actually appears.
 	primary := probes[0]
-	probes = append(probes, dalfoxProbe{
-		Role: "double-encoded", Name: primary.Name + "-double-encoded",
-		Payload: dalfoxDoubleEncode(primary.Payload),
-		detect:  primary.detect, allowed: primary.allowed,
-	})
+	if enc := dalfoxDoubleEncode(primary.Payload); enc != primary.Payload {
+		probes = append(probes, dalfoxProbe{
+			Role: "double-encoded", Name: primary.Name + "-double-encoded",
+			Payload: enc,
+			detect:  primary.detect, allowed: primary.allowed,
+		})
+	}
 	return probes, true
 }
 
@@ -459,16 +719,29 @@ func dalfoxEntityEncode(payload string) string {
 }
 
 // dalfoxControlValue builds the neutralized control for a context:
-// the HTML-entity encoded primary payload, except URL-attribute
-// contexts where the primary carries no markup to encode — there an
-// inert https URL is used instead (it must not reflect executably and
-// must not contain any probe payload). Control tokens stay distinct
-// from probe tokens via tokenFor.
+// the HTML-entity encoded primary payload; an inert https URL for
+// URL-attribute contexts (scheme payloads carry no markup to encode);
+// or an inert marker token when the primary carries no encodable
+// markup at all (code-context probes such as ";alert(1);//…", whose
+// entity encoding would be byte-identical to the primary). Control
+// tokens stay distinct from probe tokens via tokenFor.
 func dalfoxControlValue(ctx string, primary dalfoxProbe, tokenFor func(role string) string) string {
 	if strings.HasPrefix(ctx, "url-attribute") {
 		return "https://example.invalid/" + tokenFor("control")
 	}
-	return dalfoxEntityEncode(primary.Payload)
+	if enc := dalfoxEntityEncode(primary.Payload); enc != primary.Payload {
+		return enc
+	}
+	return tokenFor("control")
+}
+
+// dalfoxControlIsInert reports whether the control for this context
+// is the inert-marker/URL form rather than the entity-encoded form.
+func dalfoxControlIsInert(ctx string, primary dalfoxProbe) bool {
+	if strings.HasPrefix(ctx, "url-attribute") {
+		return true
+	}
+	return dalfoxEntityEncode(primary.Payload) == primary.Payload
 }
 
 func dalfoxToken(prefix string) string {
@@ -506,7 +779,7 @@ func embeddedXSSCorroboratedFinding(target, url, param, baselineMarker, baseline
 		Parameter:       param,
 		Evidence:        models.Evidence{Observed: observed, Location: "dalfox-embedded corroborated reflection", RequestSummary: "GET " + url + " (payloads: " + strings.Join(payloads, " | ") + ")"},
 		Source:          models.SourceDalfox,
-		DetectionMethod: "embedded dalfox corroborated reflection check (baseline + encoded control + second independent signal)",
+		DetectionMethod: "embedded dalfox corroborated reflection check (baseline + encoded/inert control + second distinct payload)",
 		Impact:          "An attacker can execute JavaScript in victims' browsers: session theft, defacement, or phishing on the trusted origin.",
 		Remediation:     "Encode output for its context, validate input, and deploy a nonce-based Content-Security-Policy without 'unsafe-inline'.",
 		References:      []string{"https://owasp.org/www-community/attacks/xss/"},

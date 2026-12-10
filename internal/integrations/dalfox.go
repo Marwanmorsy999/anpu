@@ -75,12 +75,15 @@ func (d *DalfoxScanner) availableExternal(ctx context.Context) bool {
 }
 
 // dalfoxMaxTargets bounds per-profile cost: XSS payloads are the most
-// request-heavy checks ANPU orchestrates.
+// request-heavy checks ANPU orchestrates. Ultra (and its deep alias,
+// which scan-profile normalization maps to ultra before stages run —
+// pkg/models Normalize) targets 25 URLs; advanced targets 10. The
+// stage budget (180) still bounds total embedded requests on ultra.
 func dalfoxMaxTargets(p models.Profile, override int) int {
 	if override > 0 {
 		return override
 	}
-	if p == models.ProfileDeep {
+	if p == models.ProfileDeep || p == models.ProfileUltra {
 		return 25
 	}
 	return 10
@@ -180,6 +183,21 @@ type dalfoxEmbeddedRunner struct {
 	sc              *scanner.ScanContext
 	client          *anpuhttp.Client
 	budgetExhausted bool
+	panicWarnings   []string
+}
+
+// safeCall runs one per-parameter unit (baseline + corroboration)
+// with panic recovery scoped to that unit: a panic loses only that
+// parameter's finding, is recorded as a warning, and never discards
+// findings already earned for earlier parameters.
+func (r *dalfoxEmbeddedRunner) safeCall(fn func() *models.Finding) (f *models.Finding) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			r.panicWarnings = append(r.panicWarnings, fmt.Sprintf("dalfox embedded: parameter skipped after panic: %v", rec))
+			f = nil
+		}
+	}()
+	return fn()
 }
 
 func (r *dalfoxEmbeddedRunner) get(rawURL string) *anpuhttp.Response {
@@ -220,9 +238,9 @@ func withParamValue(rawURL, param, value string) string {
 // the pre-corroboration candidate findings did.
 //
 // Returns nil when no probe reflected. A single reflected payload (or
-// a failed/missing control, or an unconfirmable context) yields a
-// CANDIDATE; only the full baseline + control + second-signal
-// contract yields CONFIRMED (see dalfox_xss.go).
+// a failed/missing control, or a candidate-only context) yields a
+// CANDIDATE; only the full baseline + control + distinct-payload
+// contract in a confirmable context yields CONFIRMED (see dalfox_xss.go).
 func (r *dalfoxEmbeddedRunner) corroborate(makeURL func(value string) string, baselineReflected bool, baselineContext, baselineMarker, targetRaw, findingURL, param string, mined bool) *models.Finding {
 	if r.budgetExhausted {
 		return nil
@@ -288,7 +306,7 @@ func (r *dalfoxEmbeddedRunner) corroborate(makeURL func(value string) string, ba
 				break
 			}
 		}
-		if strings.HasPrefix(baselineContext, "url-attribute") {
+		if dalfoxControlIsInert(baselineContext, primary) {
 			controlDesc = "inert control did not reflect any probe payload executably"
 		} else {
 			controlDesc = "encoded control did not reflect any probe payload raw"
@@ -311,23 +329,46 @@ func paramIf(mined bool, param string) string {
 	return ""
 }
 
-func (d *DalfoxScanner) runEmbedded(ctx context.Context, sc *scanner.ScanContext) (result scanner.StageResult, err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			// Warn-and-skip house style: a malformed discovered URL
-			// must never panic the pipeline.
-			result = scanner.StageResult{Warnings: []string{fmt.Sprintf("dalfox embedded fallback skipped: %v", r)}}
-			err = nil
+// testOneParam runs the baseline request for one parameterized
+// target/parameter and then the corroboration matrix. It is always
+// invoked via runner.safeCall so a panic loses only this parameter.
+func (r *dalfoxEmbeddedRunner) testOneParam(sc *scanner.ScanContext, target, param string) *models.Finding {
+	// Baseline (a): benign unique marker; record whether it reflects
+	// verbatim and in which classified context.
+	marker := dalfoxToken("anpuBase")
+	resp := r.get(withParamValue(target, param, marker))
+	baselineReflected := false
+	baselineContext := dalfoxCtxUnknown
+	if resp != nil {
+		bodyLower := strings.ToLower(string(resp.Body))
+		if strings.Contains(bodyLower, strings.ToLower(marker)) {
+			baselineReflected = true
+			baselineContext = classifyDalfoxReflectionContext(bodyLower, strings.ToLower(marker))
 		}
+	}
+	makeURL := func(value string) string { return withParamValue(target, param, value) }
+	return r.corroborate(makeURL, baselineReflected, baselineContext, marker, sc.Target.Raw, target, param, false)
+}
+
+func (d *DalfoxScanner) runEmbedded(ctx context.Context, sc *scanner.ScanContext) (result scanner.StageResult, err error) {
+	runner := &dalfoxEmbeddedRunner{ctx: ctx, sc: sc, client: d.embeddedClient()}
+	var findings []models.Finding
+	var warnings []string
+	// Last-resort stage recovery (per-parameter recovery is the norm
+	// via safeCall): preserve every finding earned so far and the
+	// budget-exhaustion warning; never propagate a panic.
+	defer func() {
+		if rec := recover(); rec != nil {
+			warnings = append(warnings, fmt.Sprintf("dalfox embedded fallback stopped after panic: %v (completed findings preserved)", rec))
+		}
+		warnings = append(warnings, runner.panicWarnings...)
+		if runner.budgetExhausted {
+			warnings = append(warnings, scanner.BudgetExhaustedWarning(sc))
+		}
+		result = scanner.StageResult{Findings: findings, Warnings: warnings}
+		err = nil
 	}()
 	targets := paramURLs(sc.Endpoints, dalfoxMaxTargets(sc.Config.Profile, d.MaxTargets))
-	runner := &dalfoxEmbeddedRunner{ctx: ctx, sc: sc, client: d.embeddedClient()}
-	defer func() {
-		if runner.budgetExhausted {
-			result.Warnings = append(result.Warnings, scanner.BudgetExhaustedWarning(sc))
-		}
-	}()
-	var findings []models.Finding
 	for _, target := range targets {
 		if len(findings) >= 10 || runner.budgetExhausted {
 			break
@@ -340,21 +381,10 @@ func (d *DalfoxScanner) runEmbedded(ctx context.Context, sc *scanner.ScanContext
 			if len(findings) >= 10 || runner.budgetExhausted {
 				break
 			}
-			// Baseline (a): benign unique marker; record whether it
-			// reflects verbatim and in which context.
-			marker := dalfoxToken("anpuBase")
-			resp := runner.get(withParamValue(target, param, marker))
-			baselineReflected := false
-			baselineContext := dalfoxCtxUnknown
-			if resp != nil {
-				bodyLower := strings.ToLower(string(resp.Body))
-				if strings.Contains(bodyLower, strings.ToLower(marker)) {
-					baselineReflected = true
-					baselineContext = classifyDalfoxReflectionContext(bodyLower, strings.ToLower(marker))
-				}
-			}
-			makeURL := func(value string) string { return withParamValue(target, param, value) }
-			if f := runner.corroborate(makeURL, baselineReflected, baselineContext, marker, sc.Target.Raw, target, param, false); f != nil {
+			target, param := target, param
+			if f := runner.safeCall(func() *models.Finding {
+				return runner.testOneParam(sc, target, param)
+			}); f != nil {
 				findings = append(findings, *f)
 			}
 		}
@@ -366,8 +396,7 @@ func (d *DalfoxScanner) runEmbedded(ctx context.Context, sc *scanner.ScanContext
 	if len(targets) == 0 {
 		findings = append(findings, d.mineParams(runner, sc, 10-len(findings))...)
 	}
-	result = scanner.StageResult{Findings: findings}
-	return result, nil
+	return scanner.StageResult{Findings: findings, Warnings: warnings}, nil
 }
 
 // miningParams are the parameter names most often reflected by real
@@ -442,7 +471,10 @@ func (d *DalfoxScanner) mineParams(runner *dalfoxEmbeddedRunner, sc *scanner.Sca
 			baselineContext := classifyDalfoxReflectionContext(bodyLower, strings.ToLower(canaryFor[p]))
 			makeURL := func(value string) string { return withParamValue(page, p, value) }
 			findingURL := withParamValue(page, p, "<svg/onload=alert(1)>")
-			if f := runner.corroborate(makeURL, true, baselineContext, canaryFor[p], sc.Target.Raw, findingURL, p, true); f != nil {
+			p := p
+			if f := runner.safeCall(func() *models.Finding {
+				return runner.corroborate(makeURL, true, baselineContext, canaryFor[p], sc.Target.Raw, findingURL, p, true)
+			}); f != nil {
 				findings = append(findings, *f)
 			}
 		}
@@ -486,8 +518,8 @@ func embeddedXSSFinding(target, url, param, payload string) models.Finding {
 
 // embeddedXSSCandidateFinding builds a CANDIDATE finding for the
 // corroboration path when the contract is incomplete (single distinct
-// payload, failed/missing control, or unconfirmable context). Title
-// and tier match the pre-corroboration candidate exactly; only the
+// payload, failed/missing control, or candidate-only context). Title
+// and tier are identical to the pre-corroboration candidate; only the
 // evidence text records what was and was not proven.
 func embeddedXSSCandidateFinding(target, url, param, payload, baselineContext string, distinctSignals int, controlAttempted, controlClean bool) models.Finding {
 	f := embeddedXSSFinding(target, url, param, payload)
@@ -497,7 +529,7 @@ func embeddedXSSCandidateFinding(target, url, param, payload, baselineContext st
 	} else if controlAttempted {
 		control = "control clean"
 	}
-	f.Evidence.Observed = fmt.Sprintf("%s reflected (candidate: %d distinct payload(s) in %s context; %s; second-signal corroboration incomplete)",
+	f.Evidence.Observed = fmt.Sprintf("%s reflected (candidate: %d distinct payload(s) in %s context; %s; distinct-payload corroboration incomplete)",
 		payload, distinctSignals, baselineContext, control)
 	return f
 }

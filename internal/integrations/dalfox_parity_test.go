@@ -105,4 +105,10 @@ func TestDalfoxEmbeddedBudgetExhaustedWarnAndSkip(t *testing.T) {
 			t.Fatalf("no control was possible under cap 3; finding must not confirm: %+v", f)
 		}
 	}
+	// Partial progress is preserved: baseline + two reflected probes
+	// were earned before exhaustion, so exactly one candidate (not
+	// a confirmed finding, not nothing) must be returned.
+	if len(res.Findings) != 1 || !strings.Contains(res.Findings[0].Title, "Reflected XSS candidate") {
+		t.Fatalf("exhaustion must preserve the earned candidate, got %+v", res.Findings)
+	}
 }

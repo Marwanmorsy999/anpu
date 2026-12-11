@@ -6,10 +6,12 @@ go 1.26.0
 // Go 1.27.3 and earlier carry stdlib advisories in net/http,
 // net/http/internal/http2, crypto/tls, mime/multipart and crypto/x509
 // that affect reachable code (GO-2026-6809/6859); those are fixed in
-// 1.27.4. The `go` directive above is deliberately left lower so the
-// module stays buildable by a broader toolchain range; CI pins this exact
-// version via setup-go.
-toolchain go1.27.4
+// 1.27.4. Go 1.27.4 itself carries the later stdlib advisories
+// GO-2026-7038/7049/7051/7052 (encoding/json, net/http, http2), fixed
+// in 1.27.5. The `go` directive above is deliberately left lower so
+// the module stays buildable by a broader toolchain range; the
+// toolchain line pins the exact version for toolchain switching.
+toolchain go1.27.5
 
 require (
 	github.com/refraction-networking/utls v1.8.2
@@ -145,12 +147,12 @@ require (
 	go.yaml.in/yaml/v3 v3.0.4 // indirect
 	go4.org v0.0.0-20230225012048-214862532bf5 // indirect
 	goftp.io/server/v2 v2.0.1 // indirect
-	golang.org/x/crypto v0.58.1-0.20261009181718-2f1f834330b2 // indirect
+	golang.org/x/crypto v0.60.0 // indirect
 	golang.org/x/crypto/openpgp v0.1.0-deprecated // indirect
 	golang.org/x/exp v0.0.0-20250819193227-8b4c13bb791b // indirect
 	golang.org/x/oauth2 v0.31.0 // indirect
-	golang.org/x/sync v0.24.0 // indirect
-	golang.org/x/text v0.43.0 // indirect
+	golang.org/x/sync v0.25.0 // indirect
+	golang.org/x/text v0.44.0 // indirect
 	gopkg.in/corvus-ch/zbase32.v1 v1.0.0 // indirect
 	modernc.org/libc v1.75.6 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
@@ -160,9 +162,9 @@ require (
 require (
 	github.com/miekg/dns v1.1.73
 	github.com/projectdiscovery/interactsh v1.3.1
-	golang.org/x/net v0.60.0
-	golang.org/x/sys v0.49.0
-	golang.org/x/term v0.47.0
+	golang.org/x/net v0.64.0
+	golang.org/x/sys v0.50.0
+	golang.org/x/term v0.48.0
 	gopkg.in/yaml.v3 v3.0.1
 	modernc.org/sqlite v1.58.0
 )

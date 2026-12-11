@@ -180,3 +180,90 @@ signals:
     profiles:
       safe: miss-expected
       advanced: hit
+
+  # New exposed-config/secrets families (2026-12-10): each title rule
+  # requires a CONFIRMED exposedconfig/exposedgit finding (content
+  # patterns in the response body: primary file-class pattern plus a
+  # second distinct pattern family; see internal/exposedconfig
+  # classify.go and internal/exposedgit), not any status-only or
+  # candidate finding: the dirs engine's pre-existing status-only
+  # probe reports several of these paths with a different title
+  # ("<path> returned HTTP 200") and must not satisfy these signals.
+  # Candidate titles ("Possible exposed …", and for env the
+  # pre-sharpening "Exposed environment file (<path>)") likewise do
+  # not match. The pre-existing exposed-env signal above is
+  # unchanged: its broad title rule still matches the confirmed
+  # /.env title as a substring (and, as a substring path rule, could
+  # in principle be satisfied by a /.env.* sibling — all three env
+  # files are planted and confirmed independently here).
+  - id: exposed-env-local
+    description: /.env.local serves fake KEY= secrets (expect confirmed exposedconfig hit).
+    path: /.env.local
+    match:
+      title_contains: Exposed environment file confirmed
+    profiles:
+      safe: miss-expected
+      advanced: hit
+
+  - id: exposed-env-production
+    description: /.env.production serves fake KEY= secrets (expect confirmed exposedconfig hit).
+    path: /.env.production
+    match:
+      title_contains: Exposed environment file confirmed
+    profiles:
+      safe: miss-expected
+      advanced: hit
+
+  - id: exposed-web-config
+    description: /web.config serves fake IIS XML configuration with connectionStrings/appSettings (expect confirmed exposedconfig hit).
+    path: /web.config
+    match:
+      title_contains: Exposed IIS configuration confirmed
+    profiles:
+      safe: miss-expected
+      advanced: hit
+
+  - id: exposed-compose
+    description: /docker-compose.yml serves fake compose YAML with services/image/environment/ports (expect confirmed exposedconfig hit).
+    path: /docker-compose.yml
+    match:
+      title_contains: Exposed Docker Compose file confirmed
+    profiles:
+      safe: miss-expected
+      advanced: hit
+
+  - id: exposed-cloud-creds
+    description: /.aws/credentials serves a fake AWS-style credentials INI with [default] profile and both keys (expect confirmed exposedconfig hit).
+    path: /.aws/credentials
+    match:
+      title_contains: Exposed cloud credentials confirmed
+    profiles:
+      safe: miss-expected
+      advanced: hit
+
+  - id: exposed-git
+    description: /.git/HEAD and /.git/config serve fake git markers ([core] plus [remote "origin"] url=) (expect confirmed exposedgit hit).
+    path: /.git/HEAD
+    match:
+      title_contains: Exposed .git repository
+    profiles:
+      safe: miss-expected
+      advanced: hit
+
+  - id: exposed-config-bak
+    description: /web.config.bak serves a fake IIS XML configuration backup with appSettings (expect confirmed exposedconfig hit).
+    path: /web.config.bak
+    match:
+      title_contains: Exposed IIS configuration backup confirmed
+    profiles:
+      safe: miss-expected
+      advanced: hit
+
+  - id: exposed-php-config-bak
+    description: /config.php.bak serves a fake PHP config backup with DB define() constants including a password (expect confirmed exposedconfig hit).
+    path: /config.php.bak
+    match:
+      title_contains: Exposed PHP configuration backup confirmed
+    profiles:
+      safe: miss-expected
+      advanced: hit

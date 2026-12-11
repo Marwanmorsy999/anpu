@@ -1054,3 +1054,223 @@ total; the 302 danger sink still fires. Fixture re-verification
 unchanged: exactly the four confirmed findings at `/go`,
 `/go-backslash`, `/go-encoded`, and `/go-allowlist`, and the 5-run
 claim above stands.
+
+## Exposed-config/secrets sharpening (2026-12-10)
+
+This section reports the exposed-config/secrets sharpening (P2 #3
+from the weakest-classes queue above): the `exposedconfig` and
+`exposedgit` stages no longer confirm on a single marker — they
+confirm only on response-body content patterns corroborated by a
+second distinct pattern family. Only this class changed; the
+backup class (a separate task) was deliberately not touched. All
+runs below were measured in this run against the `tests/bench`
+fixture extended from 11 to 19 signals (the sections above measured
+the earlier fixtures), on loopback only, with a temp-built binary
+(`GOTOOLCHAIN=go1.27.4` for the build; dropped for the bench/scan
+invocations) in an isolated empty `GOPATH`/`GOBIN`/`ANPU_HOME`
+environment (no external tool binaries reachable, so the native
+paths were the executions under test). Raw artifacts were kept in a
+temporary directory outside the repository; the fixture was
+terminated after the runs.
+
+### Audit of the pre-change stages
+
+- `internal/exposedconfig` (stage `ExposedConfig`, budget 8) probed
+  6 paths (`/.svn/entries`, `/.hg/requires`, `/.bzr/README`,
+  `/.env`, `/.env.local`, `/.DS_Store`) plus a soft-404 control and
+  a lazy root fetch, and emitted a finding on a **single regex
+  marker match** at HTTP 200: for env files one `KEY=` line was
+  enough to confirm at High/High (the tier the confirmed form
+  keeps below), other markers at Medium/High. Findings were capped
+  at 4 per scan. Worse for this class, evidence for bodies under
+  200 bytes was a **verbatim body snippet** (up to 160 chars), which
+  for a short `.env` prints the secret values themselves.
+- `internal/exposedgit` (stage `ExposedGit`, budget 4) was already
+  dual-marker: a `ref:`/bare-SHA HEAD line plus the substring
+  `[core]` in `/.git/config` confirmed at High/High, a single
+  marker was a Medium/Medium candidate. It had **no fixture
+  coverage** (the fixture served no `.git` paths).
+- Overlapping pre-existing probes (unchanged by this work): the
+  `dirs` engine already probes many of the same paths status-only
+  (`/.env*`, `/.git/*`, `/web.config`, `/.aws/credentials`,
+  `/config.php.bak`, …) at its own tiers, and `backup` probes its
+  own root `.bak` list. The JS-asset secret scanners
+  (`secrets`/`jssecrets`) scan discovered assets, not config dumps,
+  and are unchanged.
+
+### Corroboration contract
+
+A CONFIRMED finding (High/High — the `confirmedForGrade` tier,
+consistent with the pre-existing `.env` tier in `exposedconfig`)
+requires, for one probed path: (a) the file class's **primary
+content pattern** in the HTTP-200 body, and (b) a **second distinct
+pattern family** in the same body (for `.git`, in the corroborating
+`/.git/config` body). The pre-existing soft-404 control +
+WAF-block + lazy-root app-shell vetoes are retained as the
+baseline leg for every class: the patterns are specific enough
+that control/soft-404/login bodies do not match them, so no extra
+baseline requests were needed and the control is a veto, not a
+counted corroboration family. Anything weaker is a Medium/Medium
+**candidate** preserving the pre-sharpening title where one existed
+(env: "Exposed environment file (<path>)"; git: "Possible exposed
+.git metadata (single marker)"), and no primary pattern is no
+finding. Legacy SVN/HG/BZR/DS_Store single markers keep their
+pre-existing Medium/High tier unchanged.
+
+| Class | Primary pattern | Second family (CONFIRMED leg) | Candidate |
+|---|---|---|---|
+| Env files (`/.env`, `/.env.local`, `/.env.production`) | `KEY=VALUE` lines, non-empty values | ≥2 **distinct** keys **and** a credential pattern: credential-shaped value (AKIA-style, `sk_live`/`sk_test`-style, password-bearing connection string) or a credential-like key name | 1 pair, or ≥2 pairs with no credential pattern |
+| IIS config (`/web.config`, `/web.config.bak`) | `<configuration>` root | `<connectionStrings>` or `<appSettings>` present | `<configuration>` alone |
+| Compose (`/docker-compose.yml`) | Top-level `services:` | ≥2 distinct subkey families among `image`/`build`, `environment`, `ports` | `services:` with ≤1 subkey family |
+| Cloud credentials (`/.aws/credentials`) | AWS-style INI keys (`aws_access_key_id` / `aws_secret_access_key`) | Profile section **plus both** keys | Section + one key, or both keys without a section |
+| PHP config backup (`/config.php.bak`) | `<?php` + config `define()`/assignment | Credential-named assignment present | `<?php` + define, no credential name |
+| `.git` (`exposedgit`) | HEAD first line `ref: refs/…` or bare 40-hex SHA | `/.git/config` with `[core]` **and** `[remote "..."]` **and** a `url=` line | HEAD alone, `[core]`-only config (the retired pre-sharpening High), `/HEAD` fallback |
+
+**Redaction (hard rule).** Evidence names pattern types, presence,
+and counts; env evidence may list key **names** (capped at 8) and
+the distinct-pair count, never values. The verbatim-snippet path
+for short bodies was deleted. Unit/HTTP tests assert planted
+canary values (and the AKIA-style canary id, and a credentialed
+remote-URL canary token for git) are absent from the marshalled
+finding JSON. A targeted `--only exposedconfig,exposedgit`
+advanced scan against the fixture this round emitted exactly one
+confirmed finding per planted path (9 including the pre-existing
+`/.env`) and its JSON contains none of the fixture canary values.
+
+**Budget.** `ExposedConfig` rises 8 → 14 = 1 control + 12 bounded
+probes (the 6 pre-existing + `/.env.production`, `/web.config`,
+`/docker-compose.yml`, `/.aws/credentials`, `/web.config.bak`,
+`/config.php.bak`) + 1 lazy root fetch, flat per scan (single
+target base, not per endpoint/parameter). The 4-finding cap is
+removed — findings are bounded by the 12-probe list. `ExposedGit`
+stays 4 (control + HEAD + config; the `/HEAD` fallback fits inside
+the same cap). Profile gating is unchanged: both stages are
+advanced/ultra only, and safe produced zero requests to the new
+paths (below).
+
+### New fixture signals and 5-run results
+
+Eight new planted files in `tests/bench/server.py`, each serving a
+realistic content shape with **obviously fake canary values**
+(labelled as such in the fixture code; the AKIA-style id matches
+the AWS shape only for pattern realism), plus matching
+`ground-truth.yml` signals
+`exposed-env-local`, `exposed-env-production`, `exposed-web-config`,
+`exposed-compose`, `exposed-cloud-creds`, `exposed-git`,
+`exposed-config-bak`, and `exposed-php-config-bak`. Their matching
+rules require the confirmed titles ("… confirmed …" /
+"Exposed .git repository"), so neither the candidate forms nor the
+dirs engine's status-only "<path> returned HTTP 200" findings at
+the same paths can satisfy them — they measure the sharpened
+content-pattern paths specifically. Like the pre-existing `/.env`,
+none of the new paths is linked from the homepage: discovery is
+probe-list based, mirroring the existing mechanism. The
+pre-existing `exposed-env` signal keeps its broad title rule
+unchanged (it still matches the confirmed `/.env` title).
+
+Advanced profile, 5 runs in one bench invocation — this is the
+**claim-grade tier for the new signals** (the single safe run below
+is indicative only):
+
+| Signal | Advanced verdict | Hits |
+| --- | --- | --- |
+| `exposed-env-local` (new) | HIT / ok | 5/5 |
+| `exposed-env-production` (new) | HIT / ok | 5/5 |
+| `exposed-web-config` (new) | HIT / ok | 5/5 |
+| `exposed-compose` (new) | HIT / ok | 5/5 |
+| `exposed-cloud-creds` (new) | HIT / ok | 5/5 |
+| `exposed-git` (new) | HIT / ok | 5/5 |
+| `exposed-config-bak` (new) | HIT / ok | 5/5 |
+| `exposed-php-config-bak` (new) | HIT / ok | 5/5 |
+| `exposed-env` (pre-existing) | HIT / ok | 5/5 |
+
+Regression on all eleven pre-existing signals in the same 5 runs:
+`weak-headers`, `exposed-env`, `backup-zip`, `reflected-xss`,
+`reflected-xss-attr`, `reflected-xss-js`, `reflected-xss-url`,
+`open-redirect`, `open-redirect-backslash`,
+`open-redirect-encoding`, and `open-redirect-allowlist` all HIT in
+5/5 runs (verdict `ok`); findings were stable at 73 per run
+(41 confirmed / 32 unconfirmed, 51 unmatched) and bench-record
+durations were 528.7–568.3 s.
+
+Safe profile, 1 run (indicative only, never claim-grade):
+`weak-headers` HIT; the other eighteen signals MISS with verdict
+`ok` (miss-expected — both stages are advanced/ultra only). 13
+findings (10 confirmed / 3 unconfirmed), duration 5.1 s, and —
+verified in the fixture access log — **zero requests to any new
+path** in safe's 82-line delta (the paths are not linked, so no
+crawler discovery fetch reaches them either).
+
+### Request deltas
+
+The fixture access log for the 5 advanced runs plus the 1 safe run
+totals 12,198 lines including the readiness probe (12,115 advanced
+= 2,423/run average, + 82 safe + 1 readiness; snapshotted around
+each bench invocation). The Open-redirect section above measured
+12,161 lines for its 5 advanced + 1 safe on the 11-signal fixture;
+the +37 increase is accounted for as +30 from the declared
+probe-list growth (6 new `exposedconfig` probes × 5 advanced runs;
+safe probes none of them) plus a residual +7 across the six scans
+that is **not** attributed per-stage (run-to-run discovery
+variance; no per-stage request split is claimed beyond the
+unit-level parity accounting: httptest hits ==
+`Ledger.Count("ExposedConfig")` / `("ExposedGit")` in the parity
+and content tests, and hits ≤ the declared 14/4 caps). Findings
+rose 58 → 73 per advanced run (+15): the 8 new confirmed
+exposedconfig/exposedgit findings for the planted paths, plus 7
+new pre-existing `dirs` status-only findings ("<path> returned
+HTTP 200") at paths the fixture now serves (`/.env.local`,
+`/.env.production`, `/web.config`, `/.aws/credentials`,
+`/.git/HEAD`, `/.git/config`, `/config.php.bak`) — dirs counts
+were already probing those URLs and previously got 404s. (The
+confirmed subtotal rose +14, 27 → 41: the 8 new confirmed findings
+plus 6 of the 7 new dirs findings at High/High; the `/web.config`
+dirs row is Info-tier and counts in the +15 total but not as
+confirmed.)
+
+The gated `docs/benchmark.md` table was regenerated via
+`--refresh-docs` (runs=1, safe+advanced; that run's own access-log
+delta was 2,505 lines = 82 safe + 2,423 advanced, matching the
+5-run average exactly) for this change; the gated diff is confined
+to the provenance line, the eight new signal rows, and the
+regenerated findings counts between the markers, plus three
+disclosed prose edits outside them (an exposed-config engine-note
+bullet, the "19/19" line, and the approximate advanced timing).
+
+### Limits
+
+- Pattern subset, by design: regex shapes only (no XML/YAML/INI
+  parsing). Quoted `>` inside XML attributes, YAML anchors/flow
+  mappings for `services:`, tab-indented YAML, multi-line env
+  values, and JSON configs (`appsettings.json`-style) are outside
+  the modelled shapes and degrade to candidate or no finding,
+  never to a fabricated confirmation. Paths not probed in this
+  batch include `docker-compose.yaml` (vs `.yml`), `.env.example`
+  variants, and JSON credential files.
+- Env corroboration breadth: the second family is a
+  credential-shaped value **or** a credential-like key name on top
+  of ≥2 distinct pairs. A real env file with ≥2 innocuous keys and
+  one innocuously-named secret stays a candidate — a stated recall
+  limit of the contract, not a silent miss (the candidate is
+  emitted at Medium/Medium).
+- Redaction boundary: env evidence lists up to 8 key names. Key
+  names are not values, but an operator who names a key after the
+  secret itself would see that name in evidence; counts-only
+  evidence would lose the key-name audit value. No values, remote
+  URLs, ref names, or body excerpts are ever printed.
+- Cross-engine duplication unchanged: the `dirs` status-only probe
+  still reports existence at its pre-existing tiers for most of
+  these paths (its titles differ, so finding dedup does not merge
+  them; existing `merged_from` conventions are untouched). Exactly
+  one **confirmed exposedconfig/exposedgit** finding per new path
+  was verified by targeted scan; the dirs rows are the documented
+  pre-existing overlap, listed in the findings delta above.
+- Legacy markers (`/.svn/entries`, `/.hg/requires`, `/.bzr/README`,
+  `/.DS_Store`) keep their pre-existing single-pattern Medium/High
+  tier — they were not re-contracted in this work.
+- Canary fixture: detection is proven against obviously-fake
+  planted shapes on loopback, not against real-world config dumps;
+  no TLS, WAF, auth, or rate-limiting is modelled.
+- Tier honesty: only the 5-run advanced results above are
+  claim-grade for the new signals. The safe check was a single run
+  (indicative), and no ultra run was measured for this section.

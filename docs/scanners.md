@@ -53,8 +53,8 @@ ANPU combines built-in analyzers with an optional Nuclei integration. The scanne
 | CommentMiner | Interesting HTML comments, control-subtracted | All | ≤2 GETs | No |
 | BrokenLink | Same-host broken links, soft-404 baseline | All | ≤22 reqs (10 links) | No |
 | OriginIP | Origin-IP signals (CNAME/DNS/direct-IP title) | All | ≤3 GETs | No |
-| ExposedGit | Exposed .git, dual-marker detection-only (never fetches objects) | Advanced/Ultra | ≤4 GETs | No |
-| ExposedConfig | Exposed SVN/HG/BZR/ENV/DS_Store markers | Advanced/Ultra | ≤8 GETs | No |
+| ExposedGit | Exposed .git, content-pattern corroborated (HEAD pattern + config `[core]`/`[remote]`/`url=`), detection-only (never fetches objects) | Advanced/Ultra | ≤4 GETs | No |
+| ExposedConfig | Exposed SVN/HG/BZR/ENV/DS_Store + config dumps (`web.config`, compose, cloud credentials, `.bak`), content-pattern confirmed | Advanced/Ultra | ≤14 GETs | No |
 | Actuator | Spring Actuator pack (heapdump HEAD-only, never downloaded) | Advanced/Ultra | ≤14 reqs | No |
 | DebugPages | Laravel/Telescope/phpinfo/server-status/trace/elmah/pprof-index | Advanced/Ultra | ≤10 GETs | No |
 | OAuthAnalyzer | OIDC discovery + implicit-flow check, endpoints harvested | Advanced/Ultra | ≤6 GETs | No |
@@ -190,6 +190,22 @@ Port scanning is enabled for `ultra` discovery and is not part of the default sa
 
 The directory/path engine probes a controlled set of sensitive paths and establishes a soft-404 baseline. This helps distinguish genuinely exposed resources from applications that return the same generic page for arbitrary paths. WAF/vendor block pages served as 200 are vetoed via shared block markers (`internal/fpmatch`), and 401/403/406 responses are classified as WAF noise vs present-but-protected candidates — the latter surface as warnings, never as exposure findings. Backup/exposed-config/actuator/debug/SOAP engines apply the same shared template matching (catch-all baseline + lazy site-root shell check) so SPA catch-alls produce no false exposures.
 
+## Exposed config / secrets confirmation
+
+`exposedconfig` and `exposedgit` (advanced/ultra only; safe stays passive with zero requests to these paths from these stages) confirm on **response-body content patterns, never on status/existence alone**. A CONFIRMED finding is High/High (the grade-driving `confirmedForGrade` tier, consistent with the pre-existing `.env` tier) and requires the file class's primary pattern **plus a second distinct pattern family** in the same body, on top of the soft-404 control / WAF / app-shell vetoes. Weaker evidence is a Medium/Medium **candidate** (env candidates keep the pre-sharpening "Exposed environment file (<path>)" title; other candidates use "Possible exposed …" titles), and no primary pattern (HTML error/login pages, generic text, JSON that is not the modelled config shape) is no finding at all.
+
+| Class (paths) | Primary pattern | Second family (confirmation leg) | Candidate when |
+|---|---|---|---|
+| Env files (`/.env`, `/.env.local`, `/.env.production`) | `KEY=VALUE` lines with non-empty values | ≥2 **distinct** keys **and** a credential pattern: credential-shaped value (AKIA-style, `sk_live`/`sk_test`-style, or a password-bearing connection string) **or** a credential-like key name (`*SECRET*`, `*TOKEN*`, `*PASSWORD*`, `*API_KEY*`, …; `DATABASE_URL` alone is not one — it confirms only via a password-bearing connection-string value) | Exactly 1 pair, or ≥2 pairs with no credential pattern |
+| IIS config (`/web.config`, `/web.config.bak`) | `<configuration>` root element | `<connectionStrings>` or `<appSettings>` present | `<configuration>` alone |
+| Compose (`/docker-compose.yml`) | Top-level `services:` key | ≥2 distinct subkey families among `image`/`build`, `environment`, `ports` | `services:` with ≤1 subkey family |
+| Cloud credentials (`/.aws/credentials`) | AWS-style INI with `aws_access_key_id` / `aws_secret_access_key` keys | Profile section **plus both** keys | Section + one key, or both keys without a section |
+| PHP config backup (`/config.php.bak`) | `<?php` plus a config `define()`/assignment | Credential-named assignment (`DB_PASSWORD`/`password`/`secret`/`api-key` style) present | `<?php` + config define without a credential name |
+| `.git` (`/.git/HEAD` + `/.git/config`, `exposedgit`) | HEAD first line `ref: refs/…` or bare 40-hex SHA | `.git/config` (separate corroborating body) with `[core]` **and** `[remote "..."]` plus a `url=` line | HEAD alone, `[core]`-only config, or the `/HEAD` fallback shape |
+| Legacy VCS (`/.svn/entries`, `/.hg/requires`, `/.bzr/README`, `/.DS_Store`) | Pre-existing single marker (unchanged) | — (pre-existing Medium/High tier kept) | — |
+
+**Redaction (hard rule):** titles, evidence, and detection method never contain matched secret values or body excerpts. Evidence records pattern types and presence (e.g. "3 distinct KEY=VALUE pair(s)"), counts, and — for env files only — key **names** (not secret); values are always described as redacted. The pre-sharpening snippet of short bodies was removed for exactly this reason. The soft-404 control leg is the baseline pair for every class: patterns are specific enough that a control/soft-404/login body does not match them, and the engines additionally veto bodies that overlap the control or site-root templates.
+
 ## Secret detection
 
 The secret scanner examines discovered assets for supported credential, token, and private-key patterns. Findings are evidence-backed and samples are redacted before being reported.
@@ -301,8 +317,9 @@ Severity/confidence below are what the engine emits today, verified against the 
 |---|---|---|
 | `dirs` | 200 + differs from soft-404 baseline + root shell + no WAF markers → **High/High** (critical paths; Medium/Low/Info lower tiers) | Suppressed otherwise; 401/403/406 → warnings only, never findings |
 | `backup` / `backupplus` | Same gates; source/archive content → **High/Medium** | Suppressed otherwise; intentional binaries downgraded |
-| `exposedgit` | `ref:` + `[core]` dual markers → **High/High** | Single marker → Medium |
-| `exposedconfig` / `actuator` / `debugpages` / `soap` / `apiconsole` / `saml` | Content marker + control/root difference → **High/Medium or better** (confirmed markers reach High confidence) | WAF block pages vetoed; heapdump uses header-triple vs root |
+| `exposedgit` | HEAD pattern (`ref: refs/…` first line or bare SHA) + `.git/config` with `[core]` + `[remote "..."]` + `url=` → **High/High** (title "Exposed .git repository…") | HEAD alone, `[core]`-only config, or `/HEAD` fallback → **Medium/Medium candidate** ("Possible exposed .git metadata (single marker)"); the pre-sharpening HEAD+`[core]`-only High is retired. Remote URLs/refs never printed |
+| `exposedconfig` (env/config dumps) | Per-class primary pattern + second distinct family in the same body (table above: ≥2 distinct env keys + credential pattern; `<configuration>` + `connectionStrings`/`appSettings`; `services:` + ≥2 subkey families; AWS section + both keys; `<?php` define + credential name) + control/root difference → **High/High** with "confirmed" titles | Single weak pattern → **Medium/Medium candidate** (env keeps the pre-sharpening title); no primary pattern → no finding. Legacy SVN/HG/BZR/DS_Store single markers keep their pre-existing Medium/High. Evidence: pattern types/counts/key names only — values redacted |
+| `actuator` / `debugpages` / `soap` / `apiconsole` / `saml` | Content marker + control/root difference → **High/Medium or better** (confirmed markers reach High confidence) | WAF block pages vetoed; heapdump uses header-triple vs root |
 | `originip` | Title equality **plus** body similarity → **Low/Medium** | Title-only match insufficient |
 | `portscan` | TCP connect → **Info/Confirmed** | Sanity probe suppresses liars; CDN caveat on every finding |
 

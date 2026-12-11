@@ -18,6 +18,7 @@ on:
       - "internal/active/**"
       - "internal/backup/**"
       - "internal/exposedconfig/**"
+      - "internal/exposedgit/**"
       - "internal/headers/**"
       - "internal/crawler/**"
       - "internal/endpoints/**"
@@ -53,8 +54,8 @@ jobs:
         with:
           # Pinned rather than read from go.mod: govulncheck flags reachable
           # stdlib advisories (net/http, net/http/internal/http2, crypto/tls,
-          # mime/multipart, crypto/x509) that are fixed in Go 1.27.4+.
-          go-version: '1.27.4'
+          # mime/multipart, crypto/x509) that are fixed in Go 1.27.5+.
+          go-version: '1.27.5'
 
       - name: Start benchmark fixture
         # The fixture itself runs in Docker (python:3.13-slim); no local
@@ -97,7 +98,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
 
       - name: Run Go benchmarks (smoke)
         # Fails only on compile error or panic; benchmark numbers are

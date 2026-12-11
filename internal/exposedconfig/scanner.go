@@ -1,11 +1,27 @@
-// Package exposedconfig probes for exposed VCS metadata and environment
-// files (Wave 1 item 12): /.svn/entries, /.hg/requires, /.bzr/README,
-// /.env, /.env.local, /.DS_Store. At most 7 requests (control + 6
-// probes), GET-only, read-only. A 200 whose body carries the expected
-// marker — and differs from the soft-404 control — is a finding.
+// Package exposedconfig probes for exposed VCS metadata, environment
+// files, and infra/config dumps (/.svn/entries, /.hg/requires,
+// /.bzr/README, /.env*, /.DS_Store, /web.config, /docker-compose.yml,
+// /.aws/credentials, /web.config.bak, /config.php.bak). At most 14
+// requests (control + 12 probes + one lazy root fetch on the first
+// marker match), GET-only, read-only. A 200 whose body carries the
+// file class's content patterns — and differs from the soft-404
+// control — is a finding.
 //
-// Severity: .env content with KEY= assignments is High (secret
-// exposure); other markers are Medium.
+// Confirmation contract (2026-12-10): a CONFIRMED finding
+// (High/High — the grade-driving tier, consistent with the
+// pre-existing .env tier in this package) requires the class's
+// primary content pattern PLUS a second distinct pattern family in
+// the same body (see classify.go for the per-class patterns and
+// thresholds). Status/existence alone never confirms, and a single
+// weak pattern is a Medium/Medium candidate (env candidates keep
+// their pre-sharpening titles; the new config classes use
+// "Possible exposed …" candidate titles). Legacy VCS/DS_Store
+// markers keep their pre-existing single-marker tier (Medium/High).
+//
+// Redaction (hard rule): findings never contain matched secret
+// values or body excerpts. Evidence names pattern types, presence,
+// and counts — env evidence may list key NAMES (not secret) plus the
+// pair count, never values.
 package exposedconfig
 
 import (
@@ -35,20 +51,42 @@ func (s *Scanner) Name() string { return "exposedconfig" }
 // Available implements scanner.Scanner.
 func (s *Scanner) Available(_ context.Context) bool { return true }
 
+type probeKind int
+
+const (
+	kindLegacy probeKind = iota
+	kindEnv
+	kindWebConfig
+	kindCompose
+	kindAWSCreds
+	kindPHPBak
+)
+
 type probe struct {
-	path   string
-	marker *regexp.Regexp
-	title  string
-	env    bool // .env-style: KEY= assignments raise severity
+	path           string
+	kind           probeKind
+	marker         *regexp.Regexp // legacy classes only
+	legacyName     string         // legacy evidence pattern name
+	titleConfirmed string
+	titleCandidate string // pre-sharpening title preserved for candidates
 }
 
+// probes is the bounded, deterministic path list. Worst case per scan
+// is flat (one target base): 1 control + len(probes) probes + 1 lazy
+// root fetch = 14 requests, the declared stage cap.
 var probes = []probe{
-	{"/.svn/entries", regexp.MustCompile(`(?m)^(dir|file)\s*$|svn:this_dir`), "Exposed Subversion metadata (/.svn/entries)", false},
-	{"/.hg/requires", regexp.MustCompile(`(?m)^(revlogv1|generaldelta|store|fncache)`), "Exposed Mercurial metadata (/.hg/requires)", false},
-	{"/.bzr/README", regexp.MustCompile(`(?i)bazaar`), "Exposed Bazaar metadata (/.bzr/README)", false},
-	{"/.env", regexp.MustCompile(`(?m)^[A-Z][A-Z0-9_]+\s*=`), "Exposed environment file (/.env)", true},
-	{"/.env.local", regexp.MustCompile(`(?m)^[A-Z][A-Z0-9_]+\s*=`), "Exposed environment file (/.env.local)", true},
-	{"/.DS_Store", regexp.MustCompile(`Bud1|DS_Store`), "Exposed macOS .DS_Store", false},
+	{"/.svn/entries", kindLegacy, regexp.MustCompile(`(?m)^(dir|file)\s*$|svn:this_dir`), "svn entries", "Exposed Subversion metadata (/.svn/entries)", "Exposed Subversion metadata (/.svn/entries)"},
+	{"/.hg/requires", kindLegacy, regexp.MustCompile(`(?m)^(revlogv1|generaldelta|store|fncache)`), "hg requires", "Exposed Mercurial metadata (/.hg/requires)", "Exposed Mercurial metadata (/.hg/requires)"},
+	{"/.bzr/README", kindLegacy, regexp.MustCompile(`(?i)bazaar`), "bzr readme", "Exposed Bazaar metadata (/.bzr/README)", "Exposed Bazaar metadata (/.bzr/README)"},
+	{"/.env", kindEnv, nil, "", "Exposed environment file confirmed (/.env)", "Exposed environment file (/.env)"},
+	{"/.env.local", kindEnv, nil, "", "Exposed environment file confirmed (/.env.local)", "Exposed environment file (/.env.local)"},
+	{"/.env.production", kindEnv, nil, "", "Exposed environment file confirmed (/.env.production)", "Exposed environment file (/.env.production)"},
+	{"/.DS_Store", kindLegacy, regexp.MustCompile(`Bud1|DS_Store`), "ds_store", "Exposed macOS .DS_Store", "Exposed macOS .DS_Store"},
+	{"/web.config", kindWebConfig, nil, "", "Exposed IIS configuration confirmed (/web.config)", "Possible exposed IIS configuration (/web.config)"},
+	{"/docker-compose.yml", kindCompose, nil, "", "Exposed Docker Compose file confirmed (/docker-compose.yml)", "Possible exposed Docker Compose file (/docker-compose.yml)"},
+	{"/.aws/credentials", kindAWSCreds, nil, "", "Exposed cloud credentials confirmed (/.aws/credentials)", "Possible exposed cloud credentials (/.aws/credentials)"},
+	{"/web.config.bak", kindWebConfig, nil, "", "Exposed IIS configuration backup confirmed (/web.config.bak)", "Possible exposed IIS configuration backup (/web.config.bak)"},
+	{"/config.php.bak", kindPHPBak, nil, "", "Exposed PHP configuration backup confirmed (/config.php.bak)", "Possible exposed PHP configuration backup (/config.php.bak)"},
 }
 
 // Run implements scanner.Scanner.
@@ -103,7 +141,8 @@ func (s *Scanner) Run(ctx context.Context, sc *scanner.ScanContext) (result scan
 			continue
 		}
 		body := string(resp.Body)
-		if !p.marker.MatchString(body) {
+		level, evidence := classify(p, body)
+		if level == levelNone {
 			continue
 		}
 		if overlap(wordSet(resp.Body), controlWords) > 0.85 {
@@ -116,55 +155,63 @@ func (s *Scanner) Run(ctx context.Context, sc *scanner.ScanContext) (result scan
 		if len(rootWords) > 0 && overlap(wordSet(resp.Body), rootWords) > 0.85 {
 			continue // app-shell: same page as site root
 		}
-		sev := models.SeverityMedium
-		if p.env {
-			sev = models.SeverityHigh
-		}
-		obs := "marker matched (" + p.marker.String() + ")"
-		if len(body) < 200 {
-			obs = snippet(body)
+		sev, conf, title := models.SeverityMedium, models.ConfidenceMedium, p.titleCandidate
+		if level == levelConfirmed {
+			title = p.titleConfirmed
+			conf = models.ConfidenceHigh
+			if p.kind != kindLegacy {
+				sev = models.SeverityHigh
+			}
+			// Legacy classes keep their pre-existing Medium/High tier;
+			// sharpened classes confirm at High/High (grade-driving),
+			// matching the pre-existing .env tier.
 		}
 		findings = append(findings, models.Finding{
 			ID:              "exposedconfig-" + slug(p.path),
-			Title:           p.title,
-			Description:     fmt.Sprintf("The path %s is publicly readable and carries %s content. VCS metadata leaks paths and history; .env files leak secrets; .DS_Store leaks filenames. Deny these paths at the edge and rotate any exposed secret. Reproduce: curl -s TARGET%s.", p.path, kind(p), p.path),
+			Title:           title,
+			Description:     description(p, level),
 			Severity:        sev,
-			Confidence:      models.ConfidenceHigh,
+			Confidence:      conf,
 			Category:        models.CategoryExposure,
 			CWE:             "CWE-538",
 			Target:          sc.Target.Raw,
 			URL:             strings.TrimSuffix(sc.Target.Raw, "/") + p.path,
-			Evidence:        models.Evidence{Observed: obs, Location: p.path},
+			Evidence:        models.Evidence{Observed: evidence, Location: p.path},
 			Source:          models.SourceRecon,
-			DetectionMethod: "VCS/env marker probe with 404 baseline (exposedconfig, ≤7 requests)",
-			Remediation:     "Deny dotfile metadata paths at the edge; rotate exposed secrets.",
+			DetectionMethod: "content-pattern probe with 404 baseline (exposedconfig, ≤14 requests)",
+			Remediation:     "Deny these paths at the edge; rotate any exposed secret.",
 		})
-		if len(findings) >= 4 {
-			break
-		}
 	}
 	return scanner.StageResult{Findings: findings}, nil
 }
 
-func kind(p probe) string {
-	if p.env {
-		return "environment-secret"
+func description(p probe, level contentLevel) string {
+	base := fmt.Sprintf("The path %s is publicly readable and its body matches %s content patterns. Deny these paths at the edge and rotate any exposed secret. Reproduce: curl -s TARGET%s.", p.path, kind(p), p.path)
+	if level == levelCandidate && p.kind != kindLegacy {
+		return base + " Only a single content pattern matched, so this is a candidate: verify the file contents manually before acting."
 	}
-	return "version-control"
+	return base
+}
+
+func kind(p probe) string {
+	switch p.kind {
+	case kindEnv:
+		return "environment-secret"
+	case kindWebConfig, kindPHPBak:
+		return "application-configuration"
+	case kindCompose:
+		return "infrastructure-configuration"
+	case kindAWSCreds:
+		return "cloud-credential"
+	default:
+		return "version-control"
+	}
 }
 
 func slug(path string) string {
 	s := strings.ToLower(strings.Trim(path, "/"))
 	s = strings.ReplaceAll(s, ".", "")
 	s = strings.ReplaceAll(s, "/", "-")
-	return s
-}
-
-func snippet(body string) string {
-	s := strings.Join(strings.Fields(body), " ")
-	if len(s) > 160 {
-		s = s[:160] + "..."
-	}
 	return s
 }
 

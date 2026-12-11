@@ -8,7 +8,7 @@ Sources of truth, in order: `cmd/anpu/pipeline_stages.go` (`buildPipeline`, the 
 
 - **Category** — functional grouping defined once in the [legend](#category-legend) below; a package appears in exactly one category.
 - **Profiles / Default** — derived only from `DefaultModuleConfig` in `pkg/models/scan.go:395-528`: the base set at lines 397-441 is on for `safe` (the default profile) and carries into `advanced`/`ultra`, the additions at lines 453-514 are `advanced`+`ultra`, and lines 523-525 are `ultra` only. Aliases normalize first (`standard`→`advanced`, `deep`→`ultra`, `pkg/models/scan.go:37-47`). Wrapper toggles follow `pkg/models/modules_byname.go:88-110` (safe: only `searchsploit` on, line 18; ultra-only list at lines 22-30). `Default` means "enabled under the default `safe` profile's default config"; `--enable`/`--only`/YAML can override. Abbreviations: `safe+` = safe, advanced, ultra; `advanced+` = advanced, ultra. Support packages are always compiled in, so they read `all (support)` / `n/a (support)`.
-- **Evidence** — uses the codebase's own vocabulary. `confirmed` means the package can emit at least one non-Info finding at `ConfidenceHigh`/`ConfidenceConfirmed` (`pkg/models/finding.go:60-65`) with no mandatory needs-review flag, so `confirmedForGrade` in `internal/scoring/scoring.go:106-114` lets it feed the aggregate grade numerator on its own. `capped` means its grade-relevant findings top out at Medium/Low confidence, are Info-only, are single-technique/needs-review, or are local-code appendix findings — alone they add at most the capped posture penalty (0.1 per finding, at most 1.0 total, `internal/scoring/scoring.go:132-144`; Info findings are skipped entirely, lines 129-131). `confirmed*` is the mixed case: the package also emits capped or Info findings, but its highest grade-relevant tier is confirmed; read the engine's proven-vs-cap row in `docs/scanners.md:259` for the exact gate. Support packages are `n/a (support)`.
+- **Evidence** — uses the codebase's own vocabulary. `confirmed` means the package can emit at least one non-Info finding at `ConfidenceHigh`/`ConfidenceConfirmed` (`pkg/models/finding.go:60-65`) with no mandatory needs-review flag, so `confirmedForGrade` in `internal/scoring/scoring.go:106-114` lets it feed the aggregate grade numerator on its own. `capped` means its grade-relevant findings top out at Medium/Low confidence, are Info-only, are single-technique/needs-review, or are local-code appendix findings — alone they add at most the capped posture penalty (0.1 per finding, at most 1.0 total, `internal/scoring/scoring.go:132-144`; Info findings are skipped entirely, lines 129-131). `confirmed*` is the mixed case: the package also emits capped or Info findings, but its highest grade-relevant tier is confirmed; read the engine's proven-vs-cap row in `docs/scanners.md:320` for the exact gate. Support packages are `n/a (support)`.
 - **Wired via** — `stage` = referenced by a `scanner.Stage` in `buildPipeline` (`cmd/anpu/pipeline_stages.go:129-286`, plus the appended wrapper stages at lines 302-314); `module` = has a toggle in `cmd/anpu/modules.go` `applyModuleToggles` (lines 22-248; Wave-2 wrappers resolve through the `SetModuleByName` reflection fallback at lines 224-228). A package that is both reads `stage + module`. `indirect` = not a stage, but imported by wired code in `cmd/anpu` or by a stage package. `DEAD` = zero non-test importers outside its own tests (see the shortlist — there are none).
 - **Cap** — the declared `Stage.Budget` request cap in `pipeline_stages.go` (42 stages carry one; see `docs/budget-coverage.md`). `—` means the stage declares no pipeline budget; several such stages still enforce smaller internal per-rule request budgets in their own scanner code, which this column does not show. Requests are charged against the shared ledger via `scanner.ChargeBudget` (`internal/scanner/budget_helper.go:16-21`).
 
@@ -28,8 +28,8 @@ Total packages: **110**. Stage entries in the `buildPipeline` literal: **99**, m
 | Indirectly wired support packages | 21 |
 | DEAD / unwired packages | 0 |
 | Support (`n/a (support)` evidence) | 21 |
-| Evidence: confirmed | 18 |
-| Evidence: confirmed* (mixed; highest tier confirmed) | 22 |
+| Evidence: confirmed | 17 |
+| Evidence: confirmed* (mixed; highest tier confirmed) | 23 |
 | Evidence: capped | 49 |
 | Stages with a declared pipeline budget (Cap column) | 42 |
 
@@ -152,7 +152,7 @@ Total packages: **110**. Stage entries in the `buildPipeline` literal: **99**, m
 | `internal/cvepack` | Exposure & misconfiguration probes | advanced, ultra | off | capped | stage + module | 3 |
 | `internal/debugmethods` | Exposure & misconfiguration probes | advanced, ultra | off | confirmed | stage + module | 8 |
 | `internal/debugpages` | Exposure & misconfiguration probes | advanced, ultra | off | confirmed | stage + module | 10 |
-| `internal/exposedconfig` | Exposure & misconfiguration probes | advanced, ultra | off | confirmed | stage + module | 8 |
+| `internal/exposedconfig` | Exposure & misconfiguration probes | advanced, ultra | off | confirmed* | stage + module | 14 |
 | `internal/exposedgit` | Exposure & misconfiguration probes | advanced, ultra | off | confirmed* | stage + module | 4 |
 | `internal/faviconplus` | Exposure & misconfiguration probes | advanced, ultra | off | capped | stage + module | 9 |
 | `internal/wafdetect` | Exposure & misconfiguration probes | advanced, ultra | off | capped | stage + module | 5 |

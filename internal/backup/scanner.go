@@ -30,7 +30,8 @@
 //     format-specific content proof (archive magic bytes plus a parseable
 //     listing for zip/tar/tar.gz, gzip+decompressed patterns for .gz/.sql.gz,
 //     exact magic plus size sanity for 7z/rar/bzip2, >=2 SQL patterns, or
-//     >=2 content pattern families for suffix copies) plus a second distinct
+//     >=2 content pattern families on >=2 distinct tokens for suffix/gz
+//     copies) plus a second distinct
 //     signal where the class allows one. Weaker positive signals are
 //     Medium/Medium candidates under the pre-sharpening title; no format
 //     signal at all (e.g. an HTML page served at a .zip/.bak path) is no

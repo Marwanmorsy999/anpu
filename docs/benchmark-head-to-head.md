@@ -1333,7 +1333,7 @@ runs.
 
 A CONFIRMED finding (High/High — the `confirmedForGrade` tier, under
 the title "Backup file exposed confirmed: …") requires, for one probed
-path: (a) the family's **format proof** in the HTTP-200 body, and (b) a
+path: (a) the family's **format proof** in the HTTP-200/206 body, and (b) a
 **second distinct signal** where the class allows one. The pre-existing
 soft-404 baseline + site-root template + WAF-block vetoes are retained
 as the control leg for every family and run before classification. The
@@ -1349,10 +1349,10 @@ at all is no finding.
 | Zip (`/backup.zip`, `/www.zip`, `/htdocs.zip`, `/web.zip`, `/app.zip`) | `PK\x03\x04` at offset 0 (empty archive `PK\x05\x06`) + parseable central directory (`archive/zip` on the in-memory body; contents never opened) | Entry listing: ≥2 entries **or** ≥1 backup-ish entry name (`config`, `secret`, `credential`, `.env`, `.sql`, `dump`, `backup`, `.conf`, `.ini`, `.key`, `.pem`, `wp-config`). A zip containing only `index.html` therefore stays a candidate; one holding only `config.php` confirms | Magic present but directory unparseable (corrupt/truncated), empty archive, or a single non-backup-ish entry |
 | Tar (`/backup.tar`) | USTAR magic at offset 257 (`ustar\x00`/`ustar `) + `archive/tar` yields ≥1 header (headers only) | Same entry-listing signal as zip | USTAR magic but no readable header, or a single non-backup-ish entry |
 | Tar.gz (`/backup.tgz`, `/site.tar.gz`) | Gzip magic `1f 8b` + header parses + tar headers after decompression, via `io.LimitReader` caps (≤2MiB compressed, ≤1MiB decompressed listing) | Same entry-listing signal as zip | Gzip parses with no tar entries in the bounded listing, corrupt gzip, or a single non-backup-ish entry |
-| Single-file gzip (`/backup.gz`) | Gzip magic/header parses + non-empty decompressed prefix (≤64KiB read) | ≥2 distinct text pattern families in the prefix (php-open, php-config-define, credential-name, env-key-value, xml-configuration, sql-dump-pattern, source-code-marker) | One family, or a non-empty generic decompressed text |
+| Single-file gzip (`/backup.gz`) | Gzip magic/header parses + non-empty decompressed prefix (≤64KiB read) | ≥2 distinct text pattern families in the prefix backed by ≥2 distinct tokens (php-open, php-config-define, credential-name, env-key-value, xml-configuration, sql-dump-pattern, source-code-marker; families sharing their only token — e.g. `PASSWORD=x` as credential-name + env-KV — do not corroborate each other, and php-config-define requires define()/assignment syntax, not a bare `db_password` word) | One family/one shared token, or a non-empty generic decompressed text |
 | SQL.gz (`/db.sql.gz`) | Gzip magic/header + bounded decompressed prefix | ≥2 distinct SQL patterns (next row) in the prefix | One pattern, gzip parses with no SQL pattern, or corrupt gzip |
 | SQL dumps (`/database.sql`, `/db_backup.sql`, `/mysqldump.sql`, `/dump.sql`, `/schema.sql`, `/data.sql`, `/prod.sql`) | — (text family) | ≥2 distinct patterns among mysql-dump-header, create-table, insert-into, create-database, postgres-copy | Exactly 1 pattern; plain text/HTML with none is no finding |
-| Suffix copies (`.bak`/`.old`/`.orig`/`~`/`.swp`/`.save`/`.backup`/`.copy`/`.1`/`.tmp` on ≤4 endpoints; root `/index.php.bak`, `/config.yml.bak`, `/config.yaml.bak`, `/application.properties.bak`, `/appsettings.json.bak`, `/.env.bak`, `/.env.save`, `/wp-config.php~`, `/LocalSettings.php.bak`, `/configuration.php.bak`) | — (text family of the underlying type) | ≥2 distinct content pattern families in the body (same family set as single-file gzip) | Exactly 1 family; an HTML 404-page or generic prose at a `.bak` path is no finding and can never confirm |
+| Suffix copies (`.bak`/`.old`/`.orig`/`~`/`.swp`/`.save`/`.backup`/`.copy`/`.1`/`.tmp` on ≤4 endpoints; root `/index.php.bak`, `/config.yml.bak`, `/config.yaml.bak`, `/application.properties.bak`, `/appsettings.json.bak`, `/.env.bak`, `/.env.save`, `/wp-config.php~`, `/LocalSettings.php.bak`, `/configuration.php.bak`) | — (text family of the underlying type) | ≥2 distinct content pattern families in the body backed by ≥2 distinct tokens (same family set and token rule as single-file gzip) | Exactly 1 family/one shared token; an HTML 404-page or generic prose at a `.bak` path is no finding and can never confirm |
 | 7z / RAR / bzip2 (`/backup.7z`, `/backup.rar`, `/backup.tar.bz2`) — magic-only, no stdlib parser exists | Exact magic: 7z `37 7A BC AF 27 1C`; RAR5 `52 61 72 21 1A 07 01 00`, RAR4 `52 61 72 21 1A 07 00`; bzip2 `BZh` + digit `1`–`9` | Size/status sanity over the exact magic (≥32 bytes; 7z also requires signature-header version major byte `0x00` at offset 6). The soft-404/WAF/root vetoes are the control leg: a 404 page cannot magic-match. No archive contents are read (there is no parser to read them with) | Magic present but below the size floor, or a bad 7z version byte |
 
 **Archive safety (hard rule).** Archives are never extracted to disk:
@@ -1430,7 +1430,7 @@ required**; the first qualifying runs can only come from the weekly
 
 ### New fixture signals and 5-run results
 
-Seven new served backup paths in `tests/bench/server.py` — real
+Eight new served backup paths in `tests/bench/server.py` — real
 archive bytes constructed deterministically in memory at startup from
 **fake canary contents only** (USTAR tar and tar.gz (`mtime=0`) with
 the same entry names as the zip fixture, `README.txt` +
@@ -1446,6 +1446,8 @@ title at the distinct path, so candidate forms and the `dirs`
 status-only row at `/dump.sql` cannot satisfy them. `/backup.gz` and
 `/db.sql.gz` are served and probed (unit-tested, and confirmed in the
 targeted scan above) but carry no dedicated signal in this batch.
+`/backup.tar.bz2` is in the probe list and unit-tested (magic-only
+family) but is not fixture-served in this batch.
 Like the exposed-config paths, none of the new paths is linked from
 the homepage (only the pre-existing `/backup.zip` is): discovery is
 probe-list based. The pre-existing `backup-zip` signal keeps its broad
@@ -1543,7 +1545,7 @@ prose changes).
   match at most the generic families and degrade to candidate or no
   finding; binary `.bak` copies are never confirmed. The
   credential-name family is presence-only (the word, not a value
-  shape), so two-family confirmation can still be earned by
+  shape), so two-family/two-token confirmation can still be earned by
   source-shaped text that a human would judge innocuous — candidates
   and confirmations alike carry pattern names/counts only for manual
   verification.
@@ -1557,6 +1559,14 @@ prose changes).
 - `backupplus` was not re-contracted in this work: its ≤62-request
   expansion remains status-plus-delta gated (documented in
   `docs/scanners.md`); sharpening it is a separate task.
+- Truncated listings: tar/tar.gz classification retains the headers
+  collected before a stream error or bound is hit, so a truncated
+  archive can still confirm on its partial listing (pinned by a unit
+  test); the gzip trailer CRC is never verified.
+- Verify replay: `anpu verify` for backup findings is status+size
+  based (`cmd/anpu/verify.go`, untouched here), so a confirmed
+  archive/SQL/suffix copy under 200 bytes replays as REJECTED even
+  though the scan-stage confirmation stands. Known follow-up.
 - Canary fixture: detection is proven against obviously-fake planted
   shapes and real generated archive bytes on loopback, not against
   real-world backup archives; no TLS, WAF, auth, or rate-limiting is

@@ -115,6 +115,7 @@ func TestClassifyFamilies(t *testing.T) {
 		{"tgz candidate corrupt gzip magic", famTarGz, []byte{0x1f, 0x8b, 0x08, 0x00}, levelCandidate},
 		// single-file gzip: header + non-empty decompressed prefix + pattern families
 		{"gz confirmed php+credential text", famGz, makeGz(t, fakePHPBak), levelConfirmed},
+		{"gz candidate PASSWORD=x shared token", famGz, makeGz(t, "PASSWORD=x\n"), levelCandidate},
 		{"gz candidate single family", famGz, makeGz(t, "<?php echo 'fake';\n"), levelCandidate},
 		{"gz candidate generic text", famGz, makeGz(t, "just some plain prose with no modelled pattern at all\n"), levelCandidate},
 		{"gz candidate corrupt gzip magic", famGz, []byte{0x1f, 0x8b, 0x08, 0x00}, levelCandidate},
@@ -139,11 +140,17 @@ func TestClassifyFamilies(t *testing.T) {
 		{"rar candidate short magic only", famRar, []byte{0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x01, 0x00}, levelCandidate},
 		{"rar none html decoy", famRar, html404, levelNone},
 		{"bz2 confirmed", famBz2, append([]byte("BZh9"), make([]byte, 64)...), levelConfirmed},
+		{"bz2 none bad digit zero", famBz2, append([]byte("BZh0"), make([]byte, 64)...), levelNone},
 		{"bz2 candidate short", famBz2, []byte("BZh9"), levelCandidate},
 		{"bz2 none html decoy", famBz2, html404, levelNone},
 		// suffix copies: >=2 content pattern families confirm
 		{"suffix confirmed php bak", famSuffix, []byte(fakePHPBak), levelConfirmed},
 		{"suffix confirmed env bak", famSuffix, []byte("APP_NAME=fake\nANPU_FAKE_API_KEY=CANARY_SECRET_VALUE\n"), levelConfirmed},
+		// Token independence (fix round): one token claimed by two families
+		// is one token of evidence, however many families it matches.
+		{"suffix candidate db_password alone single token", famSuffix, []byte("db_password\n"), levelCandidate},
+		{"suffix candidate PASSWORD=x shared token", famSuffix, []byte("PASSWORD=x\n"), levelCandidate},
+		{"suffix confirmed php-open plus define token", famSuffix, []byte("<?php define('DB_PASSWORD','x');\n"), levelConfirmed},
 		{"suffix candidate php-open only", famSuffix, []byte("<?php echo 'fake';\n"), levelCandidate},
 		{"suffix none html 404 page", famSuffix, html404, levelNone},
 		{"suffix none plain prose", famSuffix, []byte(strings.Repeat("ordinary prose without any modelled pattern. ", 8)), levelNone},
@@ -195,6 +202,26 @@ func TestTarUstarMagicOffsets(t *testing.T) {
 	}
 	if hasUstarMagic([]byte(strings.Repeat("x", 600))) {
 		t.Fatal("hasUstarMagic must reject padded non-tar body")
+	}
+}
+
+// Truncated tgz (pinned documented behavior): tar listings retain the
+// headers collected before the stream fails — a tgz truncated after two
+// headers were read still confirms on that partial listing (>=2 entries),
+// and the gzip trailer CRC is never verified. Stripping the 8-byte gzip
+// trailer (CRC32+ISIZE) truncates the stream after both headers.
+func TestClassifyTruncatedTgzPartialListingConfirms(t *testing.T) {
+	full := makeTarGz(t, []archiveEntry{{"README.txt", "fake\n"}, {"config/app.conf", "fake\n"}})
+	if len(full) <= 8 {
+		t.Fatalf("fixture tgz too short: %d bytes", len(full))
+	}
+	truncated := full[:len(full)-8]
+	got := classifyBody(famTarGz, truncated)
+	if got.level != levelConfirmed {
+		t.Fatalf("truncated tgz after 2 headers: level=%v want confirmed (partial listing retained), evidence: %s", got.level, got.evidence)
+	}
+	if !strings.Contains(got.evidence, "2 entries") {
+		t.Fatalf("truncated tgz evidence must show the retained 2-entry listing, got: %s", got.evidence)
 	}
 }
 

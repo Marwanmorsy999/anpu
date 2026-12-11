@@ -30,10 +30,10 @@ const (
 	// maxDecompressedTextBytes bounds the decompressed prefix scanned for
 	// text patterns in single-file gzip and sql.gz bodies.
 	maxDecompressedTextBytes = 64 << 10
-	// maxMagicOnlyMinBytes is the size sanity floor for magic-only formats
+	// magicOnlyMinBytes is the size sanity floor for magic-only formats
 	// (7z/rar/bzip2): a bare magic prefix shorter than this is a candidate,
 	// never a confirmation.
-	maxMagicOnlyMinBytes = 32
+	magicOnlyMinBytes = 32
 	// maxEvidenceEntryNames caps archive entry names recorded in evidence.
 	maxEvidenceEntryNames = 5
 	// maxEvidenceEntryNameLen caps one recorded entry name.
@@ -110,7 +110,9 @@ var (
 	sevenZMagic   = []byte{0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c}
 	rar5Magic     = []byte{0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x01, 0x00}
 	rar4Magic     = []byte{0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x00}
-	envKVRe       = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?[A-Za-z_][A-Za-z0-9_]*[ \t]*=[ \t]*\S+`)
+	envKVRe       = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*\S+`)
+	phpDefineRe   = regexp.MustCompile(`(?i)\bdefine\s*\(\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]`)
+	phpAssignRe   = regexp.MustCompile(`\$([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]*\])?\s*=[^=]`)
 )
 
 // classifyBody applies the per-family corroboration contract to one body.
@@ -218,8 +220,10 @@ func classifyTarGz(body []byte) classification {
 
 // classifyGz is the single-file gzip family (.gz of a log/text file): gzip
 // header parses and the decompressed prefix is non-empty (bounded). The
-// second signal is >=2 distinct text pattern families in that prefix.
-// One family, or a non-empty generic decompressed text, is a candidate.
+// second signal is >=2 distinct text pattern families in that prefix
+// backed by >=2 distinct tokens (see matchTextPatterns — families sharing
+// their only token do not corroborate each other). One family, one
+// shared token, or a non-empty generic decompressed text, is a candidate.
 func classifyGz(body []byte) classification {
 	if !bytes.HasPrefix(body, gzipMagic) {
 		return classification{levelNone, "gzip", "gzip magic absent at offset 0"}
@@ -232,12 +236,12 @@ func classifyGz(body []byte) classification {
 	if len(prefix) == 0 {
 		return classification{levelCandidate, "gzip", ev + "; decompressed prefix empty"}
 	}
-	fams := textPatternFamilies(prefix)
+	m := matchTextPatterns(prefix)
 	switch {
-	case len(fams) >= 2:
-		return classification{levelConfirmed, "gzip", ev + fmt.Sprintf("; text pattern families: %s", strings.Join(fams, ", "))}
-	case len(fams) == 1:
-		return classification{levelCandidate, "gzip", ev + fmt.Sprintf("; single text pattern family: %s", fams[0])}
+	case m.confirms():
+		return classification{levelConfirmed, "gzip", ev + fmt.Sprintf("; text pattern families: %s (%d distinct token(s))", strings.Join(m.families, ", "), len(m.tokens))}
+	case len(m.families) >= 1:
+		return classification{levelCandidate, "gzip", ev + fmt.Sprintf("; text pattern families: %s (%d distinct token(s), insufficient for confirmation)", strings.Join(m.families, ", "), len(m.tokens))}
 	default:
 		return classification{levelCandidate, "gzip", ev + "; no content pattern family in decompressed prefix"}
 	}
@@ -273,7 +277,7 @@ func classifyBz2(body []byte) classification {
 		return classification{levelNone, "bzip2", "bzip2 magic (BZh<digit>) absent at offset 0"}
 	}
 	ev := fmt.Sprintf("bzip2 archive: magic %s; %d byte(s); magic-only family (no decompression)", magicHex(body, 4), len(body))
-	if len(body) >= maxMagicOnlyMinBytes {
+	if len(body) >= magicOnlyMinBytes {
 		return classification{levelConfirmed, "bzip2", ev}
 	}
 	return classification{levelCandidate, "bzip2", ev + "; below size sanity floor"}
@@ -290,7 +294,7 @@ func classifyMagicOnly(body []byte, format string, magic []byte, is7z bool) clas
 		return classification{levelNone, format, format + " magic absent at offset 0"}
 	}
 	ev := fmt.Sprintf("%s archive: magic %s; %d byte(s); magic-only family (no parser, contents not read)", format, magicHex(body, len(magic)), len(body))
-	if len(body) < maxMagicOnlyMinBytes {
+	if len(body) < magicOnlyMinBytes {
 		return classification{levelCandidate, format, ev + "; below size sanity floor"}
 	}
 	if is7z && len(body) > 6 && body[6] != 0x00 {
@@ -316,20 +320,22 @@ func classifySQL(body []byte) classification {
 
 // classifySuffix covers .bak/.old/.orig/~/ .swp/.save/.backup/.copy/.1/.tmp
 // copies: confirmation needs >=2 distinct content pattern families of the
-// underlying file type in the body (e.g. <?php plus a config define, or
-// env KEY=VALUE lines plus a credential-like key name). A single family is
-// a candidate; a .bak serving an HTML page or generic text (no family) is
-// no finding and can never confirm.
+// underlying file type in the body backed by >=2 distinct tokens (e.g.
+// <?php plus a config define, or env KEY=VALUE lines plus a credential-like
+// key name on a different token). Families sharing their only token (e.g.
+// PASSWORD=x counting as both credential-name and env-KV) do not
+// corroborate each other and stay candidates. A .bak serving an HTML page
+// or generic text (no family) is no finding and can never confirm.
 func classifySuffix(body []byte) classification {
-	fams := textPatternFamilies(body)
-	if len(fams) == 0 {
+	m := matchTextPatterns(body)
+	if len(m.families) == 0 {
 		return classification{levelNone, "suffix-copy", "no source/config content pattern family in body"}
 	}
-	ev := fmt.Sprintf("suffix-copy content patterns: %s (values redacted, contents not printed)", strings.Join(fams, ", "))
-	if len(fams) >= 2 {
+	ev := fmt.Sprintf("suffix-copy content patterns: %s (%d distinct token(s); values redacted, contents not printed)", strings.Join(m.families, ", "), len(m.tokens))
+	if m.confirms() {
 		return classification{levelConfirmed, "suffix-copy", ev}
 	}
-	return classification{levelCandidate, "suffix-copy", ev + "; single pattern family only"}
+	return classification{levelCandidate, "suffix-copy", ev + "; insufficient distinct families/tokens for confirmation"}
 }
 
 // sqlPatternHits returns the distinct SQL dump patterns present, each with
@@ -386,39 +392,191 @@ func hitsEvidence(hits []sqlHit) string {
 	return strings.Join(parts, ", ")
 }
 
-// textPatternFamilies returns the distinct content pattern families present
-// in a text body (original or decompressed). Families are shape/presence
-// only; matched values are never copied into evidence.
-var textPatternFamiliesDef = []struct {
-	name    string
-	needles []string // matched against the lowercased body
-}{
-	{"php-open-tag", []string{"<?php", "<?="}},
-	{"php-config-define", []string{"define(", "$db_", "db_host", "db_name", "db_user", "db_password"}},
-	{"credential-name", []string{"password", "passwd", "api_key", "api-key", "secret_key", "db_password", "credential"}},
-	{"xml-configuration", []string{"<configuration"}},
-	{"sql-dump-pattern", []string{"-- mysql dump", "-- mariadb dump", "create table", "insert into"}},
-	{"source-code-marker", []string{"#!/usr/bin/", "#!/usr/bin/env", "package main", "using system", "public class", "import os", "import sys", "from django", "def initialize"}},
+// --- Text pattern families with token-level independence -------------------
+//
+// Family independence (fix round): counting matched families alone lets one
+// token corroborate itself — `db_password` matched both php-config-define
+// and credential-name, and `PASSWORD=x` matched both credential-name and
+// env-key-value, confirming single-token bodies at High/High. Two guards
+// now apply to the suffix-copy and single-file-gz families:
+//
+//  1. php-config-define requires define()/assignment SYNTAX (a define(
+//     constant capture, or a $config-ish-variable assignment), never a
+//     bare db_password word anywhere — mirroring exposedconfig's
+//     phpConfigRe scoping.
+//  2. Confirmation needs >=2 families AND >=2 distinct normalized tokens
+//     across all matched families: a token claimed by one family does not
+//     count again for another. Tokens are normalized matched shapes —
+//     key/constant/variable NAMES and marker phrases, never values — and
+//     only their COUNT is recorded in evidence.
+//
+// Token extraction per family (all lowercased):
+//   - php-open-tag: token = the matched open tag ("<?php" / "<?=").
+//   - php-config-define: token = the define() constant name or the
+//     assigned $variable name captured by the syntax regexes.
+//   - credential-name: token = the full word containing a credential
+//     needle (needle occurrence expanded to [a-z0-9_-] boundaries, so
+//     `password` inside `db_password` yields token `db_password`, and
+//     `api_key` inside `anpu_api_key` yields the whole word).
+//   - env-key-value: token = the KEY name of each KEY=VALUE line.
+//   - xml-configuration: token = "<configuration".
+//   - sql-dump-pattern: token = the matched SQL phrase ("create table",
+//     "insert into", dump headers) — distinct phrases by construction.
+//   - source-code-marker: token = the matched marker phrase, longest
+//     needle wins where one needle prefixes another (shebang forms).
+//
+// The SQL/SQL.gz families do not use this matcher: their patterns are
+// already distinct keyword phrases counted as separate hits, with the
+// postgres-copy pattern requiring both of its halves to form one hit.
+type textPatternMatch struct {
+	families []string
+	tokens   map[string]struct{}
 }
 
-func textPatternFamilies(body []byte) []string {
+func (m textPatternMatch) confirms() bool {
+	return len(m.families) >= 2 && len(m.tokens) >= 2
+}
+
+func (m *textPatternMatch) add(family string, tokens ...string) {
+	if len(tokens) == 0 {
+		return
+	}
+	m.families = append(m.families, family)
+	for _, tok := range tokens {
+		m.tokens[tok] = struct{}{}
+	}
+}
+
+var (
+	credentialNameNeedles = []string{"password", "passwd", "api_key", "api-key", "secret_key", "credential"}
+	sqlDumpFamilyNeedles  = []string{"-- mysql dump", "-- mariadb dump", "create table", "insert into"}
+	sourceMarkerNeedles   = []string{"#!/usr/bin/", "#!/usr/bin/env", "package main", "using system", "public class", "import os", "import sys", "from django", "def initialize"}
+	// phpConfigVarSubstrings mark an assigned $variable as config-like for
+	// the php-config-define syntax leg (a bare `$x = 1` does not count).
+	phpConfigVarSubstrings = []string{"db", "config", "secret", "pass", "api", "key", "token", "credential", "user", "host", "name", "env", "conf"}
+)
+
+func matchTextPatterns(body []byte) textPatternMatch {
 	lower := strings.ToLower(string(body))
-	var fams []string
-	for _, f := range textPatternFamiliesDef {
-		for _, n := range f.needles {
-			if strings.Contains(lower, n) {
-				fams = append(fams, f.name)
+	m := textPatternMatch{tokens: map[string]struct{}{}}
+
+	// php-open-tag: token = matched open tag.
+	var phpOpen []string
+	for _, n := range []string{"<?php", "<?="} {
+		if strings.Contains(lower, n) {
+			phpOpen = append(phpOpen, n)
+		}
+	}
+	m.add("php-open-tag", phpOpen...)
+
+	// php-config-define: SYNTAX only — define('NAME', ...) constant
+	// captures plus config-like $variable assignments. A bare credential
+	// word (db_password with no define/assignment around it) never matches.
+	var phpCfg []string
+	for _, mm := range phpDefineRe.FindAllStringSubmatch(string(body), -1) {
+		phpCfg = append(phpCfg, strings.ToLower(mm[1]))
+	}
+	for _, mm := range phpAssignRe.FindAllStringSubmatch(string(body), -1) {
+		v := strings.ToLower(mm[1])
+		for _, sub := range phpConfigVarSubstrings {
+			if strings.Contains(v, sub) {
+				phpCfg = append(phpCfg, v)
 				break
 			}
 		}
 	}
-	// env-key-value is a line shape, checked on the original body: it must
-	// not double-count the php-config/credential families above, it is its
-	// own family (KEY=VALUE lines of a config/env backup copy).
-	if envKVRe.Match(body) {
-		fams = append(fams, "env-key-value")
+	m.add("php-config-define", phpCfg...)
+
+	// credential-name: token = full word around each needle occurrence.
+	m.add("credential-name", needleWordTokens(lower, credentialNameNeedles)...)
+
+	// xml-configuration: token = the tag.
+	if strings.Contains(lower, "<configuration") {
+		m.add("xml-configuration", "<configuration")
 	}
-	return fams
+
+	// sql-dump-pattern: token = matched phrase.
+	var sqlToks []string
+	for _, n := range sqlDumpFamilyNeedles {
+		if strings.Contains(lower, n) {
+			sqlToks = append(sqlToks, n)
+		}
+	}
+	m.add("sql-dump-pattern", sqlToks...)
+
+	// source-code-marker: token = matched marker, longest needle wins
+	// where needles overlap (#!/usr/bin/ is a prefix of #!/usr/bin/env).
+	m.add("source-code-marker", longestNeedlesOnly(lower, sourceMarkerNeedles)...)
+
+	// env-key-value: token = KEY name (lowercased) of each KEY=VALUE line.
+	var envToks []string
+	for _, mm := range envKVRe.FindAllStringSubmatch(string(body), -1) {
+		envToks = append(envToks, strings.ToLower(mm[1]))
+	}
+	m.add("env-key-value", envToks...)
+
+	return m
+}
+
+// needleWordTokens returns the distinct normalized word tokens containing
+// any needle: each needle occurrence in the lowercased body is expanded to
+// surrounding [a-z0-9_-] boundaries, so `password` in `db_password` yields
+// `db_password` (one token, claimed once across families).
+func needleWordTokens(lower string, needles []string) []string {
+	seen := map[string]struct{}{}
+	var out []string
+	isTok := func(c byte) bool {
+		return c == '_' || c == '-' || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+	}
+	for _, n := range needles {
+		for from := 0; ; {
+			i := strings.Index(lower[from:], n)
+			if i < 0 {
+				break
+			}
+			i += from
+			lo, hi := i, i+len(n)
+			for lo > 0 && isTok(lower[lo-1]) {
+				lo--
+			}
+			for hi < len(lower) && isTok(lower[hi]) {
+				hi++
+			}
+			tok := lower[lo:hi]
+			if _, dup := seen[tok]; !dup {
+				seen[tok] = struct{}{}
+				out = append(out, tok)
+			}
+			from = i + len(n)
+		}
+	}
+	return out
+}
+
+// longestNeedlesOnly returns the needles present in lower, dropping any
+// needle that is a substring of a longer present needle (one occurrence
+// must not mint two tokens).
+func longestNeedlesOnly(lower string, needles []string) []string {
+	var present []string
+	for _, n := range needles {
+		if strings.Contains(lower, n) {
+			present = append(present, n)
+		}
+	}
+	var out []string
+	for _, n := range present {
+		drop := false
+		for _, o := range present {
+			if len(o) > len(n) && strings.Contains(o, n) {
+				drop = true
+				break
+			}
+		}
+		if !drop {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // hasUstarMagic checks the tar ustar field at offset 257:

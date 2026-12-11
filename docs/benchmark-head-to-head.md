@@ -1274,3 +1274,306 @@ bullet, the "19/19" line, and the approximate advanced timing).
 - Tier honesty: only the 5-run advanced results above are
   claim-grade for the new signals. The safe check was a single run
   (indicative), and no ultra run was measured for this section.
+
+## Backup/exposure sharpening (2026-12-10)
+
+This section reports the backup/exposure sharpening (P2 #4 from the
+weakest-classes queue): the `backup` stage no longer confirms on
+status-plus-size alone — it confirms only on archive magic/format proof
+corroborated by a second, family-specific signal, and it probes new
+archive/SQL/suffix families beyond `/backup.zip`. Only this class
+changed; the exposed-config/secrets sharpening above was deliberately
+not revisited. All runs below were measured in this run against the
+`tests/bench` fixture extended from 19 to 25 signals (the sections
+above measured the earlier fixtures), on loopback only, with a
+temp-built binary (`GOTOOLCHAIN=go1.27.5` for the build; dropped for
+the bench invocations) in an isolated empty `GOPATH`/`GOBIN`/`ANPU_HOME`
+environment (no external tool binaries reachable, so the native paths
+were the executions under test). Raw artifacts were kept in a temporary
+directory outside the repository; the fixture was terminated after the
+runs.
+
+### Audit of the pre-change stages
+
+- `internal/backup` (stage `Backup`, **no declared `Stage.Budget`**)
+  probed up to 4 file-like endpoints × 10 suffixes (`.bak`, `.old`,
+  `.orig`, `~`, `.swp`, `.save`, `.backup`, `.copy`, `.1`, `.tmp`) plus
+  a 23-path root list (including `/backup.zip`, `/backup.7z`,
+  `/backup.tar.bz2`, `/site.tar.gz`, four `*.zip` site names, seven
+  `*.sql` dumps, and nine config `.bak`/`~` names), capped internally
+  at 60 probes but with the soft-404 control and site-root fetches
+  **uncharged** (no `ChargeBudget` calls, no parity test). A finding
+  required only HTTP 200/206, a body over 200 bytes, and passing the
+  soft-404/root-template/WAF vetoes — **no content validation for
+  archives or SQL dumps at all** (an HTML page over 200 bytes served at
+  `/backup.zip` would have been reported). Severity was High when a
+  source-code string matched or the URL ended in an archive/SQL
+  extension, then downgraded to Medium when `Content-Type` was
+  `application/*` (as a real zip's is); confidence was always Medium.
+  Stored findings were capped at 3 per scan, and root probes were
+  appended *after* endpoint probes, so endpoint-rich targets could
+  starve the canonical archive names out of the 60-probe allowance.
+- `internal/backupplus` (stage `BackupPlus`, budget 62) is the second
+  backup engine: 30 vendored suffixes appended to the first 2
+  discovered endpoints (1 control + ≤60 probes + 1 lazy root), already
+  ledger-charged with a parity test, and already status-plus-delta
+  gated (200, body differs from the 404 control and the root shell).
+  It carries no archive-format proof and was left contractually
+  unchanged by this work except for the exposedconfig partition guard
+  below (its title/category differ, so its rows never satisfied the new
+  confirmed-title signals in any case).
+- Overlapping pre-existing probes (unchanged): `dirs` already probes
+  `/backup.zip`, `/backup.tar.gz`, `/backup.sql`, `/db.sql`,
+  `/dump.sql`, `/config.php.bak`, … status-only at its own tiers, and
+  `exposedconfig` (previous section) content-confirms
+  `/config.php.bak` and `/web.config.bak`. The same-URL overlaps are
+  handled by the partition below, not by new dedup machinery.
+
+### Corroboration contract
+
+A CONFIRMED finding (High/High — the `confirmedForGrade` tier, under
+the title "Backup file exposed confirmed: …") requires, for one probed
+path: (a) the family's **format proof** in the HTTP-200/206 body, and (b) a
+**second distinct signal** where the class allows one. The pre-existing
+soft-404 baseline + site-root template + WAF-block vetoes are retained
+as the control leg for every family and run before classification. The
+pre-sharpening universal ">200 bytes ⇒ finding" rule and the
+`Content-Type: application/*` downgrade are retired (per-family
+thresholds replace the size gate; format proof outranks a header).
+Weaker positive signals are Medium/Medium **candidates** preserving the
+pre-sharpening "Backup file exposed: …" title shape; no format signal
+at all is no finding.
+
+| Family | Format proof (magic/parser, offsets) | Second signal (CONFIRMED leg) | Candidate |
+|---|---|---|---|
+| Zip (`/backup.zip`, `/www.zip`, `/htdocs.zip`, `/web.zip`, `/app.zip`) | `PK\x03\x04` at offset 0 (empty archive `PK\x05\x06`) + parseable central directory (`archive/zip` on the in-memory body; contents never opened) | Entry listing: ≥2 entries **or** ≥1 backup-ish entry name (`config`, `secret`, `credential`, `.env`, `.sql`, `dump`, `backup`, `.conf`, `.ini`, `.key`, `.pem`, `wp-config`). A zip containing only `index.html` therefore stays a candidate; one holding only `config.php` confirms | Magic present but directory unparseable (corrupt/truncated), empty archive, or a single non-backup-ish entry |
+| Tar (`/backup.tar`) | USTAR magic at offset 257 (`ustar\x00`/`ustar `) + `archive/tar` yields ≥1 header (headers only) | Same entry-listing signal as zip | USTAR magic but no readable header, or a single non-backup-ish entry |
+| Tar.gz (`/backup.tgz`, `/site.tar.gz`) | Gzip magic `1f 8b` + header parses + tar headers after decompression, via `io.LimitReader` caps (≤2MiB compressed, ≤1MiB decompressed listing) | Same entry-listing signal as zip | Gzip parses with no tar entries in the bounded listing, corrupt gzip, or a single non-backup-ish entry |
+| Single-file gzip (`/backup.gz`) | Gzip magic/header parses + non-empty decompressed prefix (≤64KiB read) | ≥2 distinct text pattern families in the prefix backed by ≥2 distinct tokens (php-open, php-config-define, credential-name, env-key-value, xml-configuration, sql-dump-pattern, source-code-marker; families sharing their only token — e.g. `PASSWORD=x` as credential-name + env-KV — do not corroborate each other, and php-config-define requires define()/assignment syntax, not a bare `db_password` word) | One family/one shared token, or a non-empty generic decompressed text |
+| SQL.gz (`/db.sql.gz`) | Gzip magic/header + bounded decompressed prefix | ≥2 distinct SQL patterns (next row) in the prefix | One pattern, gzip parses with no SQL pattern, or corrupt gzip |
+| SQL dumps (`/database.sql`, `/db_backup.sql`, `/mysqldump.sql`, `/dump.sql`, `/schema.sql`, `/data.sql`, `/prod.sql`) | — (text family) | ≥2 distinct patterns among mysql-dump-header, create-table, insert-into, create-database, postgres-copy | Exactly 1 pattern; plain text/HTML with none is no finding |
+| Suffix copies (`.bak`/`.old`/`.orig`/`~`/`.swp`/`.save`/`.backup`/`.copy`/`.1`/`.tmp` on ≤4 endpoints; root `/index.php.bak`, `/config.yml.bak`, `/config.yaml.bak`, `/application.properties.bak`, `/appsettings.json.bak`, `/.env.bak`, `/.env.save`, `/wp-config.php~`, `/LocalSettings.php.bak`, `/configuration.php.bak`) | — (text family of the underlying type) | ≥2 distinct content pattern families in the body backed by ≥2 distinct tokens (same family set and token rule as single-file gzip) | Exactly 1 family/one shared token; an HTML 404-page or generic prose at a `.bak` path is no finding and can never confirm |
+| 7z / RAR / bzip2 (`/backup.7z`, `/backup.rar`, `/backup.tar.bz2`) — magic-only, no stdlib parser exists | Exact magic: 7z `37 7A BC AF 27 1C`; RAR5 `52 61 72 21 1A 07 01 00`, RAR4 `52 61 72 21 1A 07 00`; bzip2 `BZh` + digit `1`–`9` | Size/status sanity over the exact magic (≥32 bytes; 7z also requires signature-header version major byte `0x00` at offset 6). The soft-404/WAF/root vetoes are the control leg: a 404 page cannot magic-match. No archive contents are read (there is no parser to read them with) | Magic present but below the size floor, or a bad 7z version byte |
+
+**Archive safety (hard rule).** Archives are never extracted to disk:
+no temp files, no tar/zip writes anywhere in the new code (verified by
+grep: no `os.WriteFile`/`os.Create`/extract calls in
+`internal/backup`). Zip listings come from the central directory over
+the in-memory body; tar listings read headers only; gzip/tar streams
+are bounded by the `io.LimitReader` caps in the table (the shared
+client's 5MiB body cap bounds everything upstream). Entry contents are
+never opened or printed.
+
+**Redaction.** Evidence records the format, the magic hex prefix (for
+tar, the ustar bytes at offset 257), entry counts and up to 5 entry
+**names** (truncated, control characters replaced), or SQL/text
+pattern names with occurrence counts. SQL row data, matched secret
+values, and decompressed text excerpts never appear in titles,
+evidence, or detection method. Unit tests assert planted canary
+values are absent from classifications, and a targeted `--only backup`
+advanced scan against the fixture emitted exactly nine confirmed
+findings (one per served backup path: zip, tar, tgz, 7z, rar, gz,
+dump.sql, db.sql.gz, index.php.bak) whose JSON contains none of the
+fixture canary values.
+
+**Budget.** `Backup` declares a stage budget for the first time: it
+rises from undeclared (internal ≤60 probes + 2 uncharged fetches) to
+**72 = 1 soft-404 control + 1 site-root fetch + 30 root probes + 4
+endpoint bases × 10 suffixes**, every request charged via
+`scanner.ChargeBudget` (parity test: httptest hits ==
+`Ledger.Count("Backup")`, and hits ≤ 72). Root families are probed
+first so canonical archive names are never starved by endpoint-rich
+targets; endpoint suffix probes fill the remainder. The
+pre-sharpening 3-finding cap is removed (findings are bounded by the
+probe list; distinct paths are distinct signal). Profile gating is
+unchanged: advanced/ultra only, and safe produced zero requests to the
+new paths (below).
+
+**Dedupe partition (exposedconfig overlap).** `/config.php.bak` and
+`/web.config.bak` are owned and content-confirmed by `exposedconfig`
+(previous section) and are partitioned out of both backup engines'
+probe generation (`backup`: root list never contained them, and
+per-endpoint generation now skips the exact root paths;
+`backupplus`: same two-path guard before charging). A backup finding
+therefore never double-confirms an exposedconfig-owned URL; the
+findings-dedup `merged_from` conventions are untouched (different
+titles/categories never merged before and still do not). Non-root
+copies such as `/sub/config.php.bak`, which exposedconfig does not
+probe, remain `backup`'s suffix family. A unit test drives both
+discovered endpoints (`/config.php`, `/web.config`) and asserts zero
+requests to the owned paths.
+
+### backup-zip re-gate counter
+
+`backup-zip` stays **`gate: false`** in this PR — its match rule text
+is unchanged ("Backup file exposed" still substring-matches the new
+confirmed title, containing the substring by construction). The
+written re-gate rule in `tests/bench/ground-truth.yml` (calibration
+notes) reads, verbatim: "Stays non-gating until scheduled CI runs
+demonstrate stability; re-gate after 4 consecutive green weekly runs."
+
+The counter mechanism started with this change lives in the
+`backup-zip` entry as two fields. `reggate_green_runs: 0` counts only
+**green weekly runs** — a scheduled-CI bench run in which `backup-zip`
+is a HIT with verdict `ok` (increment after each such run post-merge;
+reset to 0, with the reason recorded beside the field, after any red
+run). `reggate_local_evidence_runs: 5` records the starting evidence
+from this PR: the 5 consecutive advanced bench runs below were all
+green by that definition (backup-zip HIT, verdict `ok`, 5/5), but they
+are same-session local runs, **not** weekly runs, so they do not
+increment the weekly counter and do not by themselves satisfy the
+written rule — counting them as weekly runs would misstate the rule
+they are evidence toward. Status at this PR: **weekly counter 0 of 4,
+gate stays false, 4 consecutive green weekly scheduled runs remain
+required**; the first qualifying runs can only come from the weekly
+`bench.yml` schedule after merge.
+
+### New fixture signals and 5-run results
+
+Eight new served backup paths in `tests/bench/server.py` — real
+archive bytes constructed deterministically in memory at startup from
+**fake canary contents only** (USTAR tar and tar.gz (`mtime=0`) with
+the same entry names as the zip fixture, `README.txt` +
+`config/app.conf`; single-file gzip and sql.gz via `gzip.compress`
+with `mtime=0`; SQL dump text with dump-header/CREATE/INSERT patterns;
+PHP-source `.bak` text) — plus honest minimal signature bytes for the
+two magic-only families (7z signature + version, RAR5 signature, each
+padded to 512 bytes: the confirmation for those families is magic-only
+by design, and the fixture claims no more than that). Six new
+`ground-truth.yml` signals — `backup-tar`, `backup-tgz`, `backup-7z`,
+`backup-rar`, `backup-sql`, `backup-suffix` — require the confirmed
+title at the distinct path, so candidate forms and the `dirs`
+status-only row at `/dump.sql` cannot satisfy them. `/backup.gz` and
+`/db.sql.gz` are served and probed (unit-tested, and confirmed in the
+targeted scan above) but carry no dedicated signal in this batch.
+`/backup.tar.bz2` is in the probe list and unit-tested (magic-only
+family) but is not fixture-served in this batch.
+Like the exposed-config paths, none of the new paths is linked from
+the homepage (only the pre-existing `/backup.zip` is): discovery is
+probe-list based. The pre-existing `backup-zip` signal keeps its broad
+title rule unchanged.
+
+Advanced profile, 5 runs in one bench invocation — this is the
+**claim-grade tier for the new signals** (the single safe run below is
+indicative only):
+
+| Signal | Advanced verdict | Hits |
+| --- | --- | --- |
+| `backup-tar` (new) | HIT / ok | 5/5 |
+| `backup-tgz` (new) | HIT / ok | 5/5 |
+| `backup-7z` (new) | HIT / ok | 5/5 |
+| `backup-rar` (new) | HIT / ok | 5/5 |
+| `backup-sql` (new) | HIT / ok | 5/5 |
+| `backup-suffix` (new) | HIT / ok | 5/5 |
+| `backup-zip` (pre-existing, non-gating) | HIT / ok | 5/5 |
+
+Regression on all nineteen pre-existing signals in the same 5 runs:
+every signal HIT in 5/5 runs (verdict `ok`); findings were stable at
+82 per run (51 confirmed / 31 unconfirmed, 54 unmatched) and
+bench-record durations were 533.9–572.7 s per run.
+
+Safe profile, 1 run (indicative only, never claim-grade):
+`weak-headers` HIT; the other twenty-four signals MISS with verdict
+`ok` (miss-expected — the stage is advanced/ultra only). 13 findings
+(10 confirmed / 3 unconfirmed, 12 unmatched), duration 4.5 s, and —
+verified in the fixture access log — **zero requests to any new path**
+in safe's 82-line delta (the paths are not linked, so no crawler
+discovery fetch reaches them either; the 3 `/backup.zip` lines in the
+delta are the pre-existing homepage-link crawler fetch, not
+backup-stage probes).
+
+### Request deltas
+
+The fixture access log for the 5 advanced runs plus the 1 safe run
+totals 12,316 lines including pre-bench targeted-scan probes
+snapshotted around each bench invocation (advanced delta 12,150 lines
+= 2,430/run average; safe delta 82). The exposed-config section above
+measured 12,115 advanced lines for its 5 runs on the 19-signal
+fixture; the +35 increase is accounted for exactly by the declared
+probe-list growth (+7 root probes per run × 5 runs: backup.tar,
+backup.tgz, backup.rar, backup.gz, dump.sql, db.sql.gz,
+index.php.bak; safe probes none of them) with no unattributed residual
+beyond the unit-level parity accounting (hits ==
+`Ledger.Count("Backup")`, hits ≤ the declared 72 cap). Findings rose
+73 → 82 per advanced run (+9): the 8 confirmed `backup` findings at
+the newly served paths (tar, tgz, 7z, rar, gz, dump.sql, db.sql.gz,
+index.php.bak), plus 1 new pre-existing `dirs` status-only finding at
+`/dump.sql` (dirs already probed that URL and previously got a 404).
+The confirmed subtotal rose +10 (41 → 51): those 8 new confirmed
+findings, `/backup.zip` moving from its pre-sharpening Medium/Medium
+tier (its `application/zip` content type triggered the retired
+downgrade) to High/High confirmed, and the new `dirs` `/dump.sql` row
+at its critical-exposure tier; unconfirmed fell 32 → 31 (the zip tier
+move). Unmatched rose 51 → 54: the `/backup.gz` and `/db.sql.gz`
+confirmed findings (served and probed, no dedicated signal in this
+batch) and the `dirs` `/dump.sql` row, whose titles match no signal
+rule — counted, never auto-labeled false positives.
+
+The gated `docs/benchmark.md` table was regenerated via
+`--refresh-docs` (runs=1, safe+advanced; that run's own access-log
+delta was 2,512 lines = 82 safe + 2,430 advanced, matching the 5-run
+average exactly, and its findings counts — 13 safe, 82 advanced —
+match the 5-run claim above) for this change; the gated diff is
+confined to the provenance line, the six new signal rows, and the
+regenerated findings counts between the markers, plus three disclosed
+prose edits outside them (an expanded backup-zip engine-note bullet
+carrying the re-gate counter status, the "25/25" line, and no other
+prose changes).
+
+### Limits
+
+- Magic-only families (7z/rar/bzip2): confirmation is exact signature
+  magic plus size sanity — there is intentionally no parser, so a
+  crafted file carrying only a real signature header confirms exactly
+  as a genuine archive of that format would at this stage. That is the
+  nuclei `zip-backup-files`-style matcher contract for these formats,
+  stated plainly rather than dressed up as a listing proof. The
+  bench fixture's 7z/rar payloads are likewise signature bytes only.
+- Parseable-archive breadth: the entry-listing second signal is
+  ≥2 entries or one backup-ish name. A genuine single-entry archive of
+  innocuous content (`index.html` only) stays a candidate — a stated
+  recall limit, never a fabricated confirmation. Self-extracting zips
+  with a stub before the `PK` magic, and v7 tars without the ustar
+  field, are outside the modelled magic offsets (candidate at most via
+  other paths, here no finding).
+- Single-file gzip ambiguity: a `.gz` of a log file confirms only with
+  ≥2 modelled text pattern families in the first 64KiB decompressed;
+  a plain log stays a candidate. The decompressed prefix cap means a
+  pattern appearing only after 64KiB cannot confirm.
+- Suffix-copy content limits: patterns are shapes only (no PHP/INI/
+  JSON parsing). JSON config backups (`appsettings.json.bak`-style)
+  match at most the generic families and degrade to candidate or no
+  finding; binary `.bak` copies are never confirmed. The
+  credential-name family is presence-only (the word, not a value
+  shape), so two-family/two-token confirmation can still be earned by
+  source-shaped text that a human would judge innocuous — candidates
+  and confirmations alike carry pattern names/counts only for manual
+  verification.
+- Cross-engine duplication unchanged outside the partition: `dirs`
+  still reports existence at its own tiers for `/backup.zip` and
+  `/dump.sql`, and `backupplus` keeps its pre-existing status-only
+  contract on endpoint suffixes (its `backupplus` rows at a
+  suffix-probed URL can coexist with a `backup` row; titles/categories
+  differ so dedup does not merge them — pre-existing behaviour,
+  unchanged here except the two-path exposedconfig guard).
+- `backupplus` was not re-contracted in this work: its ≤62-request
+  expansion remains status-plus-delta gated (documented in
+  `docs/scanners.md`); sharpening it is a separate task.
+- Truncated listings: tar/tar.gz classification retains the headers
+  collected before a stream error or bound is hit, so a truncated
+  archive can still confirm on its partial listing (pinned by a unit
+  test); the gzip trailer CRC is never verified.
+- Verify replay: `anpu verify` for backup findings is status+size
+  based (`cmd/anpu/verify.go`, untouched here), so a confirmed
+  archive/SQL/suffix copy under 200 bytes replays as REJECTED even
+  though the scan-stage confirmation stands. Known follow-up.
+- Canary fixture: detection is proven against obviously-fake planted
+  shapes and real generated archive bytes on loopback, not against
+  real-world backup archives; no TLS, WAF, auth, or rate-limiting is
+  modelled.
+- Tier honesty: only the 5-run advanced results above are
+  claim-grade for the new signals. The safe check was a single run
+  (indicative), no ultra run was measured for this section, and
+  `backup-zip` remains non-gating until the 4-weekly-run re-gate rule
+  above is met by scheduled runs (weekly counter 0 at this PR).
+

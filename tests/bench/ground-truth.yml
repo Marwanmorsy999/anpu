@@ -70,8 +70,94 @@ signals:
     # Observed flaky 3/4 during calibration (one cold-run miss, mechanism
     # unproven). Measured and shown; excluded from --check until fixed.
     gate: false
+    # Re-gate counter (mechanism started 2026-12-10, backup/exposure
+    # sharpening). Written rule (calibration notes above): "Stays
+    # non-gating until scheduled CI runs demonstrate stability; re-gate
+    # after 4 consecutive green weekly runs." A "green" weekly run is a
+    # scheduled-CI bench run where this signal is a HIT with verdict ok.
+    # reggate_green_runs counts ONLY those weekly runs (increment by 1
+    # after each green scheduled run post-merge; reset to 0, with the
+    # reason recorded in a comment here, after any red run). Same-session
+    # local bench runs — including the 5 advanced runs measured for the
+    # sharpening PR — are starting evidence only: they are consecutive
+    # green bench runs but they are NOT weekly runs, so they do not
+    # increment the weekly counter and do not by themselves re-gate.
+    # gate stays false in the sharpening PR regardless; 4 weekly runs
+    # remain required after merge.
+    reggate_green_runs: 0
+    # Same-session consecutive green advanced bench evidence recorded at
+    # counter start (backup-zip HIT + verdict ok in each counted run).
+    reggate_local_evidence_runs: 5
     profiles:
       # Backup engine runs on advanced/ultra only.
+      safe: miss-expected
+      advanced: hit
+
+  # New backup/exposure families (2026-12-10): each title rule requires
+  # a CONFIRMED backup finding (archive magic/format proof plus the
+  # per-family second signal in classify.go: parseable entry listing for
+  # zip/tar/tar.gz, exact magic + size sanity for 7z/rar, >=2 SQL dump
+  # patterns, >=2 content pattern families for suffix copies), not a
+  # candidate or status-only finding at the same path. The pre-existing
+  # backup-zip signal above keeps its broad rule unchanged: the
+  # confirmed title ("Backup file exposed confirmed: ...") still
+  # contains its substring. /backup.gz and /db.sql.gz are also served
+  # and probed (single-file gzip / sql.gz families, unit-tested and
+  # targeted-scan verified) but carry no dedicated signal in this batch.
+  # /config.php.bak and /web.config.bak stay owned by exposedconfig
+  # (their signals in this file): the backup engine partitions those
+  # two root paths out of its probes.
+  - id: backup-tar
+    description: /backup.tar serves a generated USTAR tar (expect confirmed backup hit).
+    path: /backup.tar
+    match:
+      title_contains: Backup file exposed confirmed
+    profiles:
+      safe: miss-expected
+      advanced: hit
+
+  - id: backup-tgz
+    description: /backup.tgz serves a generated tar.gz (expect confirmed backup hit).
+    path: /backup.tgz
+    match:
+      title_contains: Backup file exposed confirmed
+    profiles:
+      safe: miss-expected
+      advanced: hit
+
+  - id: backup-7z
+    description: /backup.7z serves 7z signature-header bytes (expect confirmed backup hit).
+    path: /backup.7z
+    match:
+      title_contains: Backup file exposed confirmed
+    profiles:
+      safe: miss-expected
+      advanced: hit
+
+  - id: backup-rar
+    description: /backup.rar serves RAR5 signature bytes (expect confirmed backup hit).
+    path: /backup.rar
+    match:
+      title_contains: Backup file exposed confirmed
+    profiles:
+      safe: miss-expected
+      advanced: hit
+
+  - id: backup-sql
+    description: /dump.sql serves a fake SQL dump (expect confirmed backup hit).
+    path: /dump.sql
+    match:
+      title_contains: Backup file exposed confirmed
+    profiles:
+      safe: miss-expected
+      advanced: hit
+
+  - id: backup-suffix
+    description: /index.php.bak serves a fake PHP source backup (expect confirmed backup hit).
+    path: /index.php.bak
+    match:
+      title_contains: Backup file exposed confirmed
+    profiles:
       safe: miss-expected
       advanced: hit
 

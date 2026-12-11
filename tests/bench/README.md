@@ -49,6 +49,12 @@ loopback bind inside the container would refuse them.)
 | `/web.config.bak` (fake IIS XML backup) | `exposed-config-bak` | exposedconfig confirmed (`advanced`) |
 | `/config.php.bak` (fake PHP config backup) | `exposed-php-config-bak` | exposedconfig confirmed (`advanced`) |
 | `/backup.zip` (generated ZIP) | `backup-zip` | backup scanner (`advanced`) |
+| `/backup.tar` (generated USTAR tar) | `backup-tar` | backup scanner confirmed (`advanced`) |
+| `/backup.tgz` (generated tar.gz) | `backup-tgz` | backup scanner confirmed (`advanced`) |
+| `/backup.7z` (7z signature bytes, magic-only) | `backup-7z` | backup scanner confirmed (`advanced`) |
+| `/backup.rar` (RAR5 signature bytes, magic-only) | `backup-rar` | backup scanner confirmed (`advanced`) |
+| `/dump.sql` (fake SQL dump) | `backup-sql` | backup scanner confirmed (`advanced`) |
+| `/index.php.bak` (fake PHP source backup) | `backup-suffix` | backup scanner confirmed (`advanced`) |
 | `/search?q=` (raw reflection) | `reflected-xss` | dalfox / active XSS (`advanced`) |
 | `/xss-attr?q=` (attribute reflection) | `reflected-xss-attr` | dalfox embedded corroborated XSS (`advanced`) |
 | `/xss-js?q=` (JS-string reflection) | `reflected-xss-js` | dalfox embedded corroborated XSS (`advanced`) |
@@ -62,7 +68,13 @@ The homepage links every parameterized vector and carries a GET
 search form plus a POST comment form, so crawlers discover the
 parameters without any special configuration. The exposed-config
 paths (including the original `/.env`) are deliberately not linked:
-the exposure engines discover them from their probe lists.
+the exposure engines discover them from their probe lists. The new
+backup-family paths are likewise unlinked (only `/backup.zip` is
+linked, as before): the backup engine discovers them from its root
+probe list. `/backup.gz` (single-file gzip) and `/db.sql.gz` are also
+served and probed but carry no dedicated signal in this batch; all
+archive bytes are generated in memory at startup from fake canary
+contents (see `server.py`).
 
 ## Design rules for changes
 

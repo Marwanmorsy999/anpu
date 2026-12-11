@@ -196,8 +196,10 @@ func buildPipeline(client *anpuhttp.Client, modules models.ModuleConfig, authzCt
 			// SRI runs after Endpoints/Crawler so page URLs are populated.
 			{Label: "SRI", Enabled: modules.SRI, Scanner: sri.New(client)},
 			// Backup probes per-endpoint backup suffixes + root archives.
+			// Budget 72 = 1 soft-404 control + 1 site-root fetch + 30 root
+			// archive/SQL/suffix probes + 4 endpoint bases x 10 suffixes.
 			// Enabled on Standard and Deep; skipped on Safe profile.
-			{Label: "Backup", Enabled: modules.Backup, Scanner: backup.New(client), SkipReason: "safe profile is passive — use --profile advanced"},
+			{Label: "Backup", Budget: 72, Enabled: modules.Backup, Scanner: backup.New(client), SkipReason: "safe profile is passive — use --profile advanced"},
 			// Wave 1 batch 2 — bounded exposure probes (advanced/ultra; safe
 			// stays passive). Self-sufficient (homepage + well-known paths);
 			// CSWSH/HiddenParams also consume discovered endpoints, and

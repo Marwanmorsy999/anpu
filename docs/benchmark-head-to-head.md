@@ -1577,3 +1577,292 @@ prose changes).
   `backup-zip` remains non-gating until the 4-weekly-run re-gate rule
   above is met by scheduled runs (weekly counter 0 at this PR).
 
+## Scope-equivalent comparison: ANPU advanced vs pinned nuclei subset (2026-12-11)
+
+This section completes the detection head-to-head above under a scope
+equivalence declared before any nuclei run (research section 3.4.1):
+the rows below are compared scope-equivalent only under the declared
+subset and mapping defined here —
+scope-equivalent under the declared subset above; not a full-tool equivalence.
+Every table carrying the
+compared rows repeats that caveat. Prior sections' caveats are
+untouched: in particular the 2026-12-10 detection run's nuclei column
+remains a default-template, non-equivalent measurement, and this
+section replaces its template-provenance weakness (a pre-existing
+host install with no git HEAD) with a pinned release bundle.
+
+### Method declared first
+
+Scope equivalence here means: same loopback fixture (`tests/bench`,
+25 signals) and same base target (`http://127.0.0.1:8901`) for both
+tools; ANPU `advanced` (5 runs, claim-grade tier); and a nuclei
+template subset frozen by directory criteria mapped to the fixture
+classes ANPU advanced covers, pinned binary and bundle, update check
+disabled so templates cannot swap mid-run. It does not mean
+full-tool equivalence: ANPU advanced and the full nuclei template
+catalog each cover far more than this subset / these 25 signals.
+
+Fixture classes (25 signals in `tests/bench/ground-truth.yml`,
+sha256 `fbfeb3a79004c5aac69c47437df3faf440dfc369855555c5ef018e3cd7b70f57`):
+headers/posture (`weak-headers`); exposed-env (`exposed-env`,
+`exposed-env-local`, `exposed-env-production`); exposed-config files
+(`exposed-web-config`, `exposed-compose`, `exposed-cloud-creds`,
+`exposed-config-bak`, `exposed-php-config-bak`); `.git` exposure
+(`exposed-git`); backup archives (`backup-zip`, `backup-tar`,
+`backup-tgz`, `backup-7z`, `backup-rar`); SQL dumps (`backup-sql`);
+suffix copies (`backup-suffix`); reflected-xss (4 signals:
+`reflected-xss`, `reflected-xss-attr`, `reflected-xss-js`,
+`reflected-xss-url`); open-redirect (4 signals: `open-redirect`,
+`open-redirect-backslash`, `open-redirect-encoding`,
+`open-redirect-allowlist`).
+
+| Class | ANPU advanced coverage (signals) | Nuclei subset criteria (dirs/tags) | Subset template count |
+| --- | --- | --- | --- |
+| headers/posture | `weak-headers` | `http/misconfiguration/` | directory 1009 (6 tagged `headers`) |
+| exposed-env | 3 env signals | `http/exposures/configs/` + `http/exposures/files/` | directory 221 + 159 |
+| exposed-config files | `exposed-web-config`, `exposed-compose`, `exposed-cloud-creds`, `exposed-config-bak`, `exposed-php-config-bak` | `http/exposures/configs/` (+ `http/exposures/backups/`) | directory 221 (+ 11) |
+| .git exposure | `exposed-git` | `http/exposures/configs/` + `http/exposures/logs/` + `http/misconfiguration/` | directory 221 + 73 + 1009 |
+| backup archives | `backup-zip`/`-tar`/`-tgz`/`-7z`/`-rar` | `http/exposures/backups/` | directory 11 |
+| SQL dumps | `backup-sql` | `http/exposures/backups/` | directory 11 |
+| suffix copies | `backup-suffix` | `http/exposures/backups/` | directory 11 |
+
+Directories overlap between classes; the subset total is counted
+once below. Plausible probing templates per class (pre-run path/tag
+scan of the frozen subset, an availability diagnostic only — the
+mapping below does not filter by template id except where stated):
+headers — 6 templates tagged `headers` in the subset (including
+`http-missing-security-headers`); env — `laravel-env` and
+`codeigniter-env` probe `/.env` payloads (`/.env.production` exact:
+`laravel-env` only); exposed-config — `web-config`,
+`docker-compose-config`, `aws-credentials` (1 each), `/config.php.bak`
+via `generic-php-files` (exact path) and `php-backup-files` (combo),
+`/web.config.bak`: 0 exact-path templates in subset; `.git` —
+`git-config`/`git-config-nginxoffbyslash` probe `/.git/config`,
+`git-exposure` probes `/.git/`; backup archives — `zip-backup-files`
+(FILENAME=`backup` × EXT covering zip/tar/tgz/7z/rar/gz); SQL —
+`mysql-dump` + `wordpress-db-exposure` probe `/dump.sql`; suffix —
+`php-backup-files` (`/index.php` + `.bak` combo).
+
+Out-of-scope classes (declared before running; ANPU-only rows below,
+not compared): **reflected-xss (4 signals)** — the bundle's
+reflected-XSS detection is fuzzing-mode (`dast/vulnerabilities/xss/`
+requires supplied parameterized URLs; http generic templates spray
+root parameters or paths, and headless templates need a browser),
+and no fixed-path template in the exposure/posture directories
+probes discovered query-parameter reflection endpoints; nuclei
+base-target mode does not crawl to discover them.
+**Open-redirect (4 signals)** — the bundle's open-redirect detection
+is DAST fuzzing, path-segment spray to an OAST host
+(`open-redirect-generic`, headless), or product-specific templates;
+there is no deterministic query-parameter redirect-probe template
+class for the fixture's `/go*` endpoints. Excluded directories
+(wholesale, pre-run): all other `http/*` directories (including
+`http/exposed-panels/`, to which no fixture signal maps, and
+`http/vulnerabilities/generic/`, whose env template is therefore
+outside this subset by the directory rule, not by outcome),
+`dast/`, `headless/`, and non-http protocols — either a different
+execution mode or classes with no fixture signal.
+
+Frozen subset provenance: nuclei-templates release tag **v10.5.4**
+(latest stable at run time, published 2026-12-04), download URL
+`https://github.com/projectdiscovery/nuclei-templates/archive/refs/tags/v10.5.4.tar.gz`,
+downloaded 2026-12-11, tarball 10,466,750 bytes, SHA-256
+`403b5f3f23386ff59f044f374206125f75d8f777af844c53af12e498a8dc88e2`;
+bundle totals 15,012 files / 14,677 `*.yaml`+`*.yml`. (Windows
+Defender quarantined the on-disk tarball — it contains exploit
+templates — so the bundle was hashed and enumerated in memory over
+two identical downloads and only the frozen subset was extracted to
+a temp dir; the sha256/size above are the provenance record.)
+Subset: the five directories in the criteria table
+(`http/exposures/configs/` 221, `http/exposures/files/` 159,
+`http/exposures/logs/` 73, `http/exposures/backups/` 11,
+`http/misconfiguration/` 1009) = **1,473 templates**; sha256 of the
+sorted relative-path list (LF-joined + trailing LF)
+`3340b1fc5cf07123c50e2d735cf69f1a2408b3bb3f982ceebbe8619f49773cf7`.
+Nuclei pinned v3.11.1 only via
+`go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@v3.11.1`
+(temp GOBIN, `GOTOOLCHAIN=go1.27.5`); `nuclei -version` verbatim:
+`[INF] Nuclei Engine Version: v3.11.1`. Auto-update disabled with
+`-duc` (discovered from `nuclei -h`: `-duc, -disable-update-check`);
+pre-run load check (`nuclei -t <subset-root> -ud <subset-root>
+-validate -duc -nc`) reported `[INF] All templates validated
+successfully` (without `-ud` two gitlab templates fail
+helper-payload access; `-ud` at the subset root — also used in the
+runs — resolves this with no template excluded). Nuclei command
+(verbatim shape, per run): `nuclei -u http://127.0.0.1:8901 -t
+<temp>/subset-templates -ud <temp>/subset-templates -jsonl -o
+<temp>/nuclei-runN.jsonl -silent -timeout 10 -duc` (no `-rate-limit`
+added; no fixture exhaustion observed). ANPU: temp-built
+`anpu version 0.5.11` from this branch HEAD (`GOTOOLCHAIN=go1.27.5`
+for the build, dropped for bench), `bench --target
+http://127.0.0.1:8901 --profiles advanced --runs 5 --format json
+--ground-truth tests/bench/ground-truth.yml --out <temp>/anpu-advanced-5.json`,
+isolated empty `GOPATH`/`GOBIN`/`ANPU_HOME` with PATH scrubbed of
+host go-bin tools. Runs were sequential against the one fixture
+with per-phase access-log snapshots; raw artifacts (bench JSON,
+nuclei JSONLs, access log, subset list, phase log) are in a temp
+dir outside the repo; no run hit its wall cap (20 min nuclei cap;
+ANPU walls below).
+
+Mapping rules (declared before results): ANPU cells are bench
+`Evaluate` verdicts over the 5 run records. A nuclei signal is HIT
+iff ≥1 finding from the frozen subset has a `matched-at` URL path
+(dot-segment normalized) exactly equal to the signal's fixture
+path, except `weak-headers` (template-id
+`http-missing-security-headers` at the root path) and `exposed-git`
+(path `/.git/config`, `/.git/HEAD` or `/.git/`). Findings satisfying
+no rule are unmapped (counted below), never auto-labelled false
+positives.
+
+### Results
+
+In-scope signals only —
+scope-equivalent under the declared subset above; not a full-tool equivalence.
+ANPU advanced is the claim-grade 5-run tier; the nuclei subset tier
+is 3 runs (stability check).
+
+| Signal (class) | ANPU advanced hits/5 (claim-grade) | Nuclei subset hits/3 | Basis |
+| --- | --- | --- | --- |
+| `weak-headers` (headers/posture) | 5/5 | 3/3 | `http-missing-security-headers` ×10/run at root |
+| `exposed-env` (exposed-env) | 5/5 | 0/3 | `laravel-env`/`codeigniter-env` probe `/.env`; their `APP_*`/`DB_*` line matchers do not fire on the fixture shape |
+| `exposed-env-local` (exposed-env) | 5/5 | 3/3 | `codeigniter-env` every run (+ `laravel-env` runs 2–3) at `/.env.local` |
+| `exposed-env-production` (exposed-env) | 5/5 | 0/3 | `laravel-env` probes the exact path; matcher does not fire |
+| `exposed-web-config` (exposed-config) | 5/5 | 0/3 | `web-config` probes `/web.config`; requires `<system.webServer>`, fixture serves `<system.web>` |
+| `exposed-compose` (exposed-config) | 5/5 | 0/3 | `docker-compose-config` probes the path; requires body-start `^version: `, fixture body starts with a comment line |
+| `exposed-cloud-creds` (exposed-config) | 5/5 | 3/3 | `aws-credentials` at `/.aws/credentials` |
+| `exposed-config-bak` (exposed-config) | 5/5 | 0/3 | No subset template probes `/web.config.bak` (availability 0 — subset boundary, see Weakest classes) |
+| `exposed-php-config-bak` (exposed-config) | 5/5 | 3/3 | `php-backup-files` at `/config.php.bak` (`generic-php-files` did not fire) |
+| `exposed-git` (.git) | 5/5 | 3/3 | `git-config` at `/.git/config` (`git-exposure` did not fire) |
+| `backup-zip` (backup archives) | 5/5 | 3/3 | `zip-backup-files` matrix |
+| `backup-tar` (backup archives) | 5/5 | 3/3 | `zip-backup-files` matrix |
+| `backup-tgz` (backup archives) | 5/5 | 3/3 | `zip-backup-files` matrix |
+| `backup-7z` (backup archives) | 5/5 | 3/3 | `zip-backup-files` matrix |
+| `backup-rar` (backup archives) | 5/5 | 3/3 | `zip-backup-files` matrix |
+| `backup-sql` (SQL dumps) | 5/5 | 3/3 | `mysql-dump` at `/dump.sql` |
+| `backup-suffix` (suffix copies) | 5/5 | 0/3 | `php-backup-files` probes the `/index.php`+`.bak` combo; the DB-token word group in its matcher is not met (fixture defines `APP_ENV`, no DB define; the text/plain header conjunct is met) |
+
+Out-of-scope signals — ANPU-only rows, no nuclei comparison made
+(declared out above; not compared):
+
+| Signal (class) | ANPU advanced hits/5 (claim-grade, ANPU-only) |
+| --- | --- |
+| `reflected-xss` (reflected-xss) | 5/5 |
+| `reflected-xss-attr` (reflected-xss) | 5/5 |
+| `reflected-xss-js` (reflected-xss) | 5/5 |
+| `reflected-xss-url` (reflected-xss) | 5/5 |
+| `open-redirect` (open-redirect) | 5/5 |
+| `open-redirect-backslash` (open-redirect) | 5/5 |
+| `open-redirect-encoding` (open-redirect) | 5/5 |
+| `open-redirect-allowlist` (open-redirect) | 5/5 |
+
+ANPU advanced: every run HIT all 25 signals with verdict `ok`;
+82 findings per run (51 confirmed / 31 unconfirmed, 54 unmatched),
+bench-record durations 528.948–539.839 s (median 533.985 s; the
+5-run bench invocation wall was 2676.243 s). Nuclei subset: 23 / 24 /
+24 findings in runs 1–3 (20 / 21 / 21 mapped under the rules above;
+8 distinct template-ids across runs; `laravel-env` fired at
+`/.env.local` in runs 2–3 only, which accounts for the run-1 23 vs
+24 findings variance, and the `exposed-env-local` verdict is 3/3
+unaffected). Unmapped nuclei findings:
+3 per run, all `zip-backup-files` at served paths with no dedicated
+signal — `/backup.gz` ×1 and `/db.sql.gz` ×2 per run — counted,
+never auto-labelled. All counts in this section are under the
+declared subset scope above.
+
+Request totals per config (fixture access-log deltas; a volume
+observation only, not an efficiency claim): ANPU advanced ×5 =
+12,150 (2,430/run average); nuclei subset runs = 5,891 / 5,916 /
+5,947 (17,754 total), walls 46.519 / 46.584 / 46.366 s. Per run, the
+nuclei subset issued ~2.4× ANPU's requests (~5,918/run average vs
+ANPU's 2,430/run; ANPU's 5-run total of 12,150 is ~2.05× a single
+nuclei subset run) — reported as volume on this fixture only, not
+an efficiency claim.
+
+Reconciliation (fixture access log, 29,905 lines total):
+
+```
+29,905 total = 1 (readiness probe)
+            + 12,150 (ANPU advanced, 5 runs)
+            + 5,891 (nuclei subset run 1)
+            + 5,916 (nuclei subset run 2)
+            + 5,947 (nuclei subset run 3)
+```
+
+Phase snapshots were contiguous (each phase's before-count equals
+the previous phase's after-count; first before = 1 readiness line,
+last after = 29,905; counts under the declared subset scope above).
+By method overall: GET 29,561, POST 208, HEAD
+65, OPTIONS 16, DEBUG 8, TRACE 10, PUT 6, TEST 5, TRACK 5, DELETE 3,
+PURGE 3, and 15 malformed/early-parse lines logged with no method.
+The fixture was terminated after the runs; port 8901 verified free.
+No INCOMPLETE runs and no post-freeze template exclusions: all
+1,473 frozen templates loaded (validate check above) and ran in
+every nuclei run.
+
+### Weakest classes update
+
+Under the declared subset —
+scope-equivalent under the declared subset above; not a full-tool equivalence —
+the update is:
+
+- **ANPU: no in-scope miss.** All 17 in-scope signals (and all 8
+  out-of-scope signals) HIT 5/5 with verdict `ok` in this run, so no
+  ANPU class is weakest at signal level here. (`backup-zip` remains
+  non-gating in ground truth under its separate 4-weekly-run
+  re-gate rule; that status is unchanged by this section.)
+- **Nuclei subset, fair misses (templates present and probing the
+  path, matcher did not fire):** exposed-env is weakest (2 of 3
+  signals miss — `exposed-env`, `exposed-env-production` — while
+  `exposed-env-local` hits on its `APP_NAME=` line; note
+  `generic-env`, the natural `/.env` counterpart, sits outside the
+  declared subset by the directory rule, so this fair-miss label
+  rests on the in-subset framework env templates
+  (`laravel-env`/`codeigniter-env` matchers), not on a full-bundle
+  comparison), followed by
+  exposed-config files (`exposed-web-config`, `exposed-compose`
+  miss on matcher shape, above) and suffix copies (`backup-suffix`
+  0/3). These are fair misses under the declared scope: the frozen
+  subset contained templates probing those exact paths.
+- **Nuclei subset, boundary miss (not a fair miss):**
+  `exposed-config-bak` — no template in the frozen subset probes
+  `/web.config.bak` at all (availability 0), so its 0/3 measures
+  the subset boundary, not a matcher miss.
+- **Not scored as misses (no equivalent detection in the declared
+  mode):** reflected-xss and open-redirect classes (8 signals) are
+  ANPU-only rows above; the bundle's detection for them is
+  fuzzing/product-specific mode (Method), so no comparison is made.
+- Strongest in-scope classes for both tools: headers/posture,
+  `.git` exposure, backup archives, and SQL dumps (HIT in every run
+  on both sides), plus cloud credentials and the PHP config backup
+  on the nuclei side.
+
+### Limits
+
+- Loopback stdlib fixture != internet target (no TLS/WAF/auth or
+  crawl diversity beyond the planted links); detection here does
+  not generalize beyond these signals.
+- Subset-scope boundary: the nuclei column is the frozen
+  1,473-template directory subset of bundle v10.5.4 (2026-12-11 pin),
+  scope-equivalent under the declared subset above; not a full-tool equivalence.
+  Templates outside the subset directories
+  (e.g. in `http/vulnerabilities/generic/`) were not run and are
+  unmeasured here, as are ANPU-only capabilities outside the
+  fixture classes (ANPU advanced full surface unmeasured).
+- Mapping-rule limits: exact `matched-at` path equality (plus the
+  declared root/`.git` exceptions); a template probing a signal
+  path with a matcher narrower than the fixture shape is a miss
+  under this rule by construction. Signal-level matching flatters
+  multi-engine tools and hides dead rules, for both tools.
+- Single-host temp runs; ANPU tier is claim-grade (5 runs, majority
+  verdicts), nuclei tier is 3 runs (stability check, hits/3
+  reported per signal). Request totals are comparable only because
+  both sides were counted at the fixture access log, and are a
+  volume observation, not an efficiency claim.
+- Bundle pin date bounds the nuclei row: template contents are
+  those of v10.5.4 as downloaded on 2026-12-11 (bundle download and
+  freeze on 2026-12-11; the measurement runs crossed local midnight
+  — the nuclei runs landed 2026-12-12 ~00:01 local, still
+  2026-12-11 UTC — so this section is dated by its freeze/download
+  date); later template releases are unmeasured. The on-disk tarball was quarantined by
+  Windows Defender after hashing (see Method); provenance rests on
+  the recorded sha256/size over two identical in-memory downloads.

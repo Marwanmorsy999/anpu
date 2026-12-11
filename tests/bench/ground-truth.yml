@@ -84,6 +84,7 @@ signals:
     # increment the weekly counter and do not by themselves re-gate.
     # gate stays false in the sharpening PR regardless; 4 weekly runs
     # remain required after merge.
+    # Write-back: the scheduled bench job is read-only (contents: read, --check only) and never commits; counter increments/resets and the eventual gate flip are applied by follow-up PRs citing the scheduled run IDs — the flip PR changes only backup-zip gate:false→true.
     reggate_green_runs: 0
     # Same-session consecutive green advanced bench evidence recorded at
     # counter start (backup-zip HIT + verdict ok in each counted run).

@@ -114,6 +114,11 @@ func (s *Scanner) Run(ctx context.Context, sc *scanner.ScanContext) (result scan
 			if strings.HasSuffix(strings.ToLower(b), ".zip") && strings.HasSuffix(suf, ".zip") {
 				continue
 			}
+			// Partition: /config.php.bak and /web.config.bak are owned and
+			// content-confirmed by exposedconfig — never double-probe them.
+			if p := displayPath(b + suf); p == "/config.php.bak" || p == "/web.config.bak" {
+				continue
+			}
 			resp := get(u)
 			if budgetExhausted {
 				break

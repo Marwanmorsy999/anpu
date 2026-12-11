@@ -3,7 +3,7 @@
 // # What it detects
 //
 // Web servers often retain editor swap files, backup copies, and archive
-// snapshots of files that were originally intended to be private.  Common
+// snapshots of files that were originally intended to be private. Common
 // causes:
 //
 //   - Text editors: vi/vim leave .swp files; nano leaves backups as file~
@@ -13,28 +13,49 @@
 // When a source file (e.g. /config.php) is accidentally exposed alongside its
 // backup (/config.php.bak), the backup typically serves the raw source code
 // rather than executing it — the web server does not recognise the extension
-// and serves it as text/plain.  This reveals application logic, credentials,
+// and serves it as text/plain. This reveals application logic, credentials,
 // database connection strings, and API keys embedded in code.
 //
 // # Strategy
 //
-// For each discovered endpoint URL:
+// For each discovered endpoint URL, plus a fixed root-level list:
 //  1. Derive candidate backup paths by appending common backup suffixes
-//     (.bak, .old, .orig, ~, .swp, .save, .backup, .copy, .1, .2).
+//     (.bak, .old, .orig, ~, .swp, .save, .backup, .copy, .1, .tmp) to the
+//     first few file-like endpoints, and probe the root archive/SQL/suffix
+//     paths in rootBackupPaths (zip/tar/tar.gz/gzip/bzip2/7z/rar/sql/
+//     sql.gz/suffix-copy families — see classify.go).
 //  2. Probe each candidate with GET.
-//  3. Report a finding when:
-//     - HTTP 200 (or 206 partial) is returned, AND
-//     - Response body is non-trivial (> 200 bytes), AND
-//     - Content-Type is NOT application/* that would indicate intentional content,
-//     OR Content-Type is text/plain/text/html with a body that looks like source code.
-//     - Response body differs from the soft-404 baseline (avoids catch-all routers).
-//  4. Additionally probe a fixed list of root-level backup archives and database
-//     dumps not covered by the dirs scanner.
+//  3. Classify the body with the per-family corroboration contract in
+//     classify.go: CONFIRMED (High/High, grade-driving) requires
+//     format-specific content proof (archive magic bytes plus a parseable
+//     listing for zip/tar/tar.gz, gzip+decompressed patterns for .gz/.sql.gz,
+//     exact magic plus size sanity for 7z/rar/bzip2, >=2 SQL patterns, or
+//     >=2 content pattern families for suffix copies) plus a second distinct
+//     signal where the class allows one. Weaker positive signals are
+//     Medium/Medium candidates under the pre-sharpening title; no format
+//     signal at all (e.g. an HTML page served at a .zip/.bak path) is no
+//     finding. The soft-404 baseline, site-root shell template, and WAF
+//     block vetoes apply before classification, exactly as before.
+//  4. /config.php.bak and /web.config.bak are owned by the exposedconfig
+//     engine (content-pattern confirmed there, 2026-12-10) and are
+//     partitioned out of this scanner's probe generation so the same URL
+//     is never double-confirmed by two engines.
 //
-// # Concurrency
+// # Archive safety (hard rule)
 //
-// Probes are issued with bounded concurrency (8 goroutines) to avoid
-// overwhelming the target.
+// Archives are never extracted to disk: no temp files, no tar/zip writes.
+// Confirmation reads entry names / bounded decompressed prefixes from the
+// in-memory response body only (see classify.go caps). Entry contents are
+// never opened or printed.
+//
+// # Concurrency and budget
+//
+// Probes run with bounded concurrency (8 goroutines). Every request —
+// soft-404 control, site-root fetch, and each probe — is charged to the
+// shared stage ledger via scanner.ChargeBudget. Worst case per scan is
+// 1 control + 1 root fetch + len(rootBackupPaths) root probes +
+// maxEndpointBases*len(backupSuffixes) endpoint probes = 72 requests,
+// the declared stage cap (see backupStageBudget).
 //
 // # CWE / OWASP
 //
@@ -47,6 +68,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Marwanmorsy999/anpu/internal/adaptive"
@@ -57,7 +79,7 @@ import (
 )
 
 // backupSuffixes are appended to each discovered endpoint path to produce
-// candidate backup file paths.
+// candidate backup file paths (suffix-copy family).
 var backupSuffixes = []string{
 	".bak",
 	".old",
@@ -71,75 +93,77 @@ var backupSuffixes = []string{
 	".tmp",
 }
 
-// rootBackupPaths are probed unconditionally at the target root.
-// These complement (not duplicate) the dirs scanner wordlist.
-var rootBackupPaths = []struct {
-	path string
-	note string
-}{
-	{"/backup.tar.bz2", "compressed backup archive"},
-	{"/backup.7z", "compressed backup archive"},
-	{"/backup.zip", "compressed backup archive"},
-	{"/site.tar.gz", "site archive"},
-	{"/www.zip", "site archive"},
-	{"/htdocs.zip", "site archive"},
-	{"/web.zip", "site archive"},
-	{"/app.zip", "application archive"},
-	{"/database.sql", "database dump"},
-	{"/db_backup.sql", "database dump"},
-	{"/mysqldump.sql", "database dump"},
-	{"/schema.sql", "database schema"},
-	{"/data.sql", "database dump"},
-	{"/prod.sql", "production database dump"},
-	{"/config.yml.bak", "configuration backup"},
-	{"/config.yaml.bak", "configuration backup"},
-	{"/application.properties.bak", "Spring Boot configuration backup"},
-	{"/appsettings.json.bak", "ASP.NET configuration backup"},
-	{"/.env.bak", "environment file backup"},
-	{"/.env.save", "environment file backup"},
-	{"/wp-config.php~", "WordPress configuration vim swap"},
-	{"/LocalSettings.php.bak", "MediaWiki configuration backup"},
-	{"/configuration.php.bak", "Joomla configuration backup"},
+// exposedConfigOwnedPaths are root paths owned (and content-confirmed) by
+// the exposedconfig engine. This scanner partitions them out of its own
+// probe generation so /config.php.bak and /web.config.bak are never
+// double-reported. Non-root copies (e.g. /sub/config.php.bak, which
+// exposedconfig does not probe) remain this scanner's suffix family.
+var exposedConfigOwnedPaths = map[string]bool{
+	"/config.php.bak": true,
+	"/web.config.bak": true,
 }
 
-// minBodyBytes is the minimum response body size to be considered non-trivial.
-// Responses shorter than this are likely empty 200s from misconfigured servers.
-const minBodyBytes = 200
+func isExposedConfigOwnedPath(path string) bool {
+	return exposedConfigOwnedPaths[path]
+}
 
-// maxEndpointBases caps per-endpoint probe generation and maxProbes caps
-// total HTTP traffic (mirrors backupplus: ≤60 probes keeps ultra wall
-// time bounded on endpoint-rich targets). maxFindings early-exits once
-// exposure is proven — further probes add volume, not signal.
+// rootBackupPaths are probed unconditionally at the target root, grouped by
+// family. They complement (not duplicate) the dirs scanner wordlist and the
+// exposedconfig probe list (see the partition note above).
+var rootBackupPaths = []struct {
+	path   string
+	note   string
+	family backupFamily
+}{
+	{"/backup.zip", "compressed backup archive", famZip},
+	{"/backup.tar", "uncompressed backup archive", famTar},
+	{"/backup.tgz", "compressed backup archive", famTarGz},
+	{"/site.tar.gz", "site archive", famTarGz},
+	{"/backup.tar.bz2", "compressed backup archive", famBz2},
+	{"/backup.7z", "compressed backup archive", fam7z},
+	{"/backup.rar", "compressed backup archive", famRar},
+	{"/backup.gz", "compressed backup file", famGz},
+	{"/www.zip", "site archive", famZip},
+	{"/htdocs.zip", "site archive", famZip},
+	{"/web.zip", "site archive", famZip},
+	{"/app.zip", "application archive", famZip},
+	{"/database.sql", "database dump", famSQL},
+	{"/db_backup.sql", "database dump", famSQL},
+	{"/mysqldump.sql", "database dump", famSQL},
+	{"/dump.sql", "database dump", famSQL},
+	{"/schema.sql", "database schema", famSQL},
+	{"/data.sql", "database dump", famSQL},
+	{"/prod.sql", "production database dump", famSQL},
+	{"/db.sql.gz", "compressed database dump", famSQLGz},
+	{"/index.php.bak", "PHP source backup", famSuffix},
+	{"/config.yml.bak", "configuration backup", famSuffix},
+	{"/config.yaml.bak", "configuration backup", famSuffix},
+	{"/application.properties.bak", "Spring Boot configuration backup", famSuffix},
+	{"/appsettings.json.bak", "ASP.NET configuration backup", famSuffix},
+	{"/.env.bak", "environment file backup", famSuffix},
+	{"/.env.save", "environment file backup", famSuffix},
+	{"/wp-config.php~", "WordPress configuration vim swap", famSuffix},
+	{"/LocalSettings.php.bak", "MediaWiki configuration backup", famSuffix},
+	{"/configuration.php.bak", "Joomla configuration backup", famSuffix},
+}
+
+// maxEndpointBases caps per-endpoint probe generation. maxProbes caps total
+// probe requests (excluding the 2 baseline/root fetches): the root list is
+// probed first so canonical archive/SQL names are never starved by
+// endpoint-rich targets, then endpoint suffix probes fill the remainder.
+// Findings are bounded by the probe list itself (no separate findings cap:
+// exposure at many distinct paths is distinct signal, not volume noise).
 const (
 	maxEndpointBases = 4
-	maxProbes        = 60
-	maxFindings      = 3
+	maxProbes        = 70 // len(rootBackupPaths)=30 + 4*10 endpoint suffixes = 70
 )
 
-// sourceCodeSignatures are patterns that suggest the response body is source
-// code (rather than an intentional resource with a backup-like extension).
-var sourceCodeSignatures = []string{
-	"<?php",
-	"<?=",
-	"#!/usr/bin/",
-	"#!/usr/bin/env",
-	"import os",
-	"import sys",
-	"from django",
-	"require 'rails'",
-	"package main",
-	"using System",
-	"public class",
-	"def initialize",
-	"database_password",
-	"db_password",
-	"secret_key",
-	"api_key",
-	"password =",
-	"passwd =",
-	"DB_PASS",
-	"DB_PASSWORD",
-}
+// backupStageBudget is the declared stage cap: 1 soft-404 control + 1 site
+// root fetch + len(rootBackupPaths) root probes + maxEndpointBases *
+// len(backupSuffixes) endpoint probes. It must match the Stage.Budget for
+// the Backup label in cmd/anpu/pipeline_stages.go (72 with the current
+// lists: 2 + 30 + 40). The parity test asserts this arithmetic.
+const backupStageBudget = 72
 
 // Scanner implements scanner.Scanner for backup file discovery.
 type Scanner struct {
@@ -150,37 +174,75 @@ func New(client *anpuhttp.Client) *Scanner          { return &Scanner{client: cl
 func (s *Scanner) Name() string                     { return "backup-scanner" }
 func (s *Scanner) Available(_ context.Context) bool { return true }
 
+type probe struct {
+	url    string
+	note   string
+	family backupFamily
+}
+
 type probeResult struct {
 	url     string
 	finding *models.Finding
 }
 
-func (s *Scanner) Run(ctx context.Context, sc *scanner.ScanContext) (scanner.StageResult, error) {
+func (s *Scanner) Run(ctx context.Context, sc *scanner.ScanContext) (result scanner.StageResult, err error) {
+	var budgetExhausted atomic.Bool
+	defer func() {
+		if budgetExhausted.Load() {
+			result.Warnings = append(result.Warnings, scanner.BudgetExhaustedWarning(sc))
+		}
+	}()
 	if class, reason := adaptive.SurfaceClass(sc.Endpoints, sc.Technologies, sc.Auth.IsAuthenticated()); class == adaptive.ClassStaticMarketing {
 		return scanner.StageResult{Skipped: "Backup-file search skipped: " + reason}, nil
 	}
-	var findings []models.Finding
-	var warnings []string
-	var mu sync.Mutex
+
+	// Every request the stage issues is charged to the shared ledger
+	// exactly once, before it is issued (parity: httptest hits ==
+	// Ledger.Count("Backup")).
+	get := func(url string) *anpuhttp.Response {
+		if err := scanner.ChargeBudget(sc); err != nil {
+			budgetExhausted.Store(true)
+			return nil
+		}
+		resp, err := s.client.Get(ctx, url)
+		if err != nil || resp == nil {
+			return nil
+		}
+		return resp
+	}
 
 	// --- Soft-404 baseline + app-shell root template ---
-	// Fetch a randomly-named path to detect catch-all routers, plus the
+	// Fetch a fixed unlikely path to detect catch-all routers, plus the
 	// site root so SPA shells served for missing files are suppressed
 	// with the same template matching as dirs/active (fpmatch).
-	soft404Body := s.soft404Baseline(ctx, sc.Target.Raw)
-	baselineTmpl := fpmatch.NewTemplate([]byte(soft404Body))
+	baselineTmpl := fpmatch.Template{}
+	if resp := get(baseURL(sc.Target.Raw) + "/anpu-backup-baseline-check-xyz123"); resp != nil && resp.StatusCode == 200 {
+		baselineTmpl = fpmatch.NewTemplate(resp.Body)
+	}
 	var rootTmpl fpmatch.Template
-	if rr, err := s.client.Get(ctx, baseURL(sc.Target.Raw)+"/"); err == nil && rr != nil {
-		rootTmpl = fpmatch.NewTemplate(rr.Body)
+	if resp := get(baseURL(sc.Target.Raw) + "/"); resp != nil {
+		rootTmpl = fpmatch.NewTemplate(resp.Body)
 	}
 
-	// --- Build probe list ---
-	type probe struct {
-		url  string
-		note string
-	}
+	// --- Build probe list (root families first, then endpoint suffixes) ---
 	var probes []probe
 	seen := map[string]bool{}
+
+	base := baseURL(sc.Target.Raw)
+	for _, rb := range rootBackupPaths {
+		if len(probes) >= maxProbes {
+			break
+		}
+		if isExposedConfigOwnedPath(rb.path) {
+			continue // partitioned to exposedconfig (see package comment)
+		}
+		u := base + rb.path
+		if seen[u] {
+			continue
+		}
+		seen[u] = true
+		probes = append(probes, probe{u, rb.note, rb.family})
+	}
 
 	// Per-endpoint backup suffix probes (first few file-like endpoints
 	// only — unbounded generation is the ultra wall-time sink).
@@ -202,27 +264,17 @@ func (s *Scanner) Run(ctx context.Context, sc *scanner.ScanContext) (scanner.Sta
 			if len(probes) >= maxProbes {
 				break
 			}
-			candidate := baseURL(ep.URL) + path + suffix
+			candidatePath := path + suffix
+			if isExposedConfigOwnedPath(candidatePath) {
+				continue // partitioned to exposedconfig
+			}
+			candidate := baseURL(ep.URL) + candidatePath
 			if seen[candidate] {
 				continue
 			}
 			seen[candidate] = true
-			probes = append(probes, probe{candidate, "backup of " + path})
+			probes = append(probes, probe{candidate, "backup of " + path, famSuffix})
 		}
-	}
-
-	// Root-level backup probes.
-	base := baseURL(sc.Target.Raw)
-	for _, rb := range rootBackupPaths {
-		if len(probes) >= maxProbes {
-			break
-		}
-		u := base + rb.path
-		if seen[u] {
-			continue
-		}
-		seen[u] = true
-		probes = append(probes, probe{u, rb.note})
 	}
 
 	// --- Concurrent probe dispatch ---
@@ -239,8 +291,7 @@ func (s *Scanner) Run(ctx context.Context, sc *scanner.ScanContext) (scanner.Sta
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-
-			f := s.probe(ctx, p.url, p.note, baselineTmpl, rootTmpl, sc.Target.Raw)
+			f := s.probe(ctx, p, baselineTmpl, rootTmpl, sc.Target.Raw, get)
 			results <- probeResult{url: p.url, finding: f}
 		}(p)
 	}
@@ -250,45 +301,40 @@ func (s *Scanner) Run(ctx context.Context, sc *scanner.ScanContext) (scanner.Sta
 		close(results)
 	}()
 
+	// Findings are collected in arrival order; the pipeline merges in
+	// stage order per stage, and dedup/scoring are order-independent for
+	// distinct URLs. Probe order above is deterministic; arrival order
+	// is not, and no claim depends on it.
+	var findings []models.Finding
 	for pr := range results {
 		if pr.finding != nil {
-			mu.Lock()
-			// Cap stored findings: exposure proven — extra hits add
-			// volume, not signal (request budget is capped above).
-			if len(findings) < maxFindings {
-				findings = append(findings, *pr.finding)
-			}
-			mu.Unlock()
+			findings = append(findings, *pr.finding)
 		}
 	}
 
 	if len(probes) > 0 && sc.Verbose {
-		warnings = append(warnings, fmt.Sprintf(
+		result.Warnings = append(result.Warnings, fmt.Sprintf(
 			"backup-scanner: probed %d candidate backup paths, found %d exposed files",
 			len(probes), len(findings),
 		))
 	}
 
-	return scanner.StageResult{Findings: findings, Warnings: warnings}, nil
+	result.Findings = findings
+	return result, nil
 }
 
-// probe GETs a single candidate URL and returns a Finding if it looks like
-// an exposed backup file.  Returns nil for non-findings.
-func (s *Scanner) probe(ctx context.Context, url, note string, baseline, root fpmatch.Template, target string) *models.Finding {
-	resp, err := s.client.Get(ctx, url)
-	if err != nil {
+// probe GETs a single candidate URL and classifies the body with the
+// per-family corroboration contract (classify.go). Returns nil for
+// non-findings (including non-200 responses, soft-404/app-shell templates,
+// and WAF block pages — all vetoes run before classification).
+func (s *Scanner) probe(_ context.Context, p probe, baseline, root fpmatch.Template, target string, get func(string) *anpuhttp.Response) *models.Finding {
+	resp := get(p.url)
+	if resp == nil {
 		return nil
 	}
 
 	// Only 200/206 count as present.
 	if resp.StatusCode != 200 && resp.StatusCode != 206 {
-		return nil
-	}
-
-	body := string(resp.Body)
-
-	// Ignore trivially short responses (catch-all soft 404s).
-	if len(body) < minBodyBytes {
 		return nil
 	}
 
@@ -307,58 +353,55 @@ func (s *Scanner) probe(ctx context.Context, url, note string, baseline, root fp
 		return nil
 	}
 
-	// Determine severity: source-code exposure is High; archive/dump exposure is High;
-	// generic backup exposure is Medium.
-	severity := models.SeverityMedium
-	detail := note
+	cls := classifyBody(p.family, resp.Body)
+	if cls.level == levelNone {
+		return nil
+	}
+
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	detail := p.note + ": " + cls.evidence
 
-	lowerBody := strings.ToLower(body)
-	for _, sig := range sourceCodeSignatures {
-		if strings.Contains(lowerBody, strings.ToLower(sig)) {
-			severity = models.SeverityHigh
-			detail = fmt.Sprintf("%s — response body contains source code indicator %q", note, sig)
-			break
-		}
+	severity := models.SeverityMedium
+	confidence := models.ConfidenceMedium
+	titlePrefix := "Backup file exposed"
+	if cls.level == levelConfirmed {
+		// Grade-driving tier (High/High): format proof plus the second
+		// signal is earned, so the pre-sharpening Content-Type downgrade
+		// (application/* → Medium) no longer applies — magic/listing
+		// proof outranks a header.
+		severity = models.SeverityHigh
+		confidence = models.ConfidenceHigh
+		titlePrefix = "Backup file exposed confirmed"
 	}
 
-	// Archives and SQL dumps are always High regardless of body content.
-	for _, ext := range []string{".zip", ".tar", ".gz", ".bz2", ".7z", ".sql", ".bak", ".dump"} {
-		if strings.HasSuffix(strings.ToLower(url), ext) {
-			severity = models.SeverityHigh
-			break
-		}
-	}
-
-	// Warn if Content-Type suggests this might be intentional binary content.
-	if strings.HasPrefix(ct, "application/") && !strings.Contains(ct, "text") && !strings.Contains(ct, "json") && !strings.Contains(ct, "xml") {
-		// Could be a legitimate binary served intentionally — lower severity.
-		severity = models.SeverityMedium
+	levelWord := "candidate"
+	if cls.level == levelConfirmed {
+		levelWord = "confirmed"
 	}
 
 	return &models.Finding{
 		ID:    fmt.Sprintf("backup-file-exposed-%d", time.Now().UnixNano()),
-		Title: fmt.Sprintf("Backup file exposed: %s (%s)", url, detail),
+		Title: fmt.Sprintf("%s: %s (%s)", titlePrefix, p.url, detail),
 		Description: fmt.Sprintf(
-			"The backup file at %s returned HTTP 200 with a %d-byte body. "+
+			"The backup file at %s returned HTTP %d with a %d-byte body classified as a %s %s backup artifact. "+
 				"Backup files typically bypass application-level access controls and may reveal "+
 				"source code, credentials, database connection strings, or configuration secrets. "+
-				"Note: %s.",
-			url, len(body), detail,
+				"Note: %s. Archive contents are never extracted or printed; only format proof (magic bytes, entry names, pattern names/counts) is recorded.",
+			p.url, resp.StatusCode, len(resp.Body), cls.format, levelWord, detail,
 		),
 		Severity:        severity,
-		Confidence:      models.ConfidenceMedium,
+		Confidence:      confidence,
 		Category:        models.CategoryVulnerability,
 		CWE:             "CWE-530",
 		OWASP:           "A05:2021 - Security Misconfiguration",
 		Target:          target,
-		URL:             url,
+		URL:             p.url,
 		Source:          models.SourceBackup,
-		DetectionMethod: fmt.Sprintf("GET %s → HTTP 200, body %d bytes", url, len(body)),
+		DetectionMethod: fmt.Sprintf("GET %s → HTTP %d, body %d bytes; %s", p.url, resp.StatusCode, len(resp.Body), cls.evidence),
 		Evidence: models.Evidence{
-			Observed:       fmt.Sprintf("HTTP 200 at %s — %d bytes, Content-Type: %s", url, len(body), ct),
-			Location:       url,
-			RequestSummary: fmt.Sprintf("GET %s", url),
+			Observed:       fmt.Sprintf("HTTP %d at %s — %d bytes, Content-Type: %s; format %s; %s", resp.StatusCode, p.url, len(resp.Body), ct, cls.format, cls.evidence),
+			Location:       p.url,
+			RequestSummary: fmt.Sprintf("GET %s", p.url),
 		},
 		Impact: "Exposed backup files may contain hard-coded credentials, API keys, database passwords, " +
 			"and application logic that enables further attacks. Source code disclosure significantly " +
@@ -373,18 +416,6 @@ func (s *Scanner) probe(ctx context.Context, url, note string, baseline, root fp
 		},
 		FirstSeen: time.Now(),
 	}
-}
-
-// soft404Baseline fetches a randomly-named path to detect servers that return
-// 200 for all requests.  Returns the response body, or empty string on error.
-func (s *Scanner) soft404Baseline(ctx context.Context, targetRaw string) string {
-	base := baseURL(targetRaw)
-	// Use a fixed but unlikely path rather than random so tests are deterministic.
-	resp, err := s.client.Get(ctx, base+"/anpu-backup-baseline-check-xyz123")
-	if err != nil || resp.StatusCode != 200 {
-		return ""
-	}
-	return string(resp.Body)
 }
 
 // pathOf returns the path component of a URL string.

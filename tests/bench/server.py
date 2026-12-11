@@ -32,6 +32,14 @@ Signals planted (see ground-truth.yml for the machine-readable list):
   /web.config.bak  fake IIS XML config backup (appSettings)
   /config.php.bak  fake PHP config backup (define DB_* constants)
   /backup.zip     generated-in-memory ZIP archive
+  /backup.tar     generated-in-memory USTAR tar archive
+  /backup.tgz     generated-in-memory tar.gz archive (mtime=0)
+  /backup.7z      minimal 7z signature-header bytes (magic-only family)
+  /backup.rar     minimal RAR5 signature bytes (magic-only family)
+  /backup.gz      generated single-file gzip of fake PHP/config text
+  /dump.sql       fake SQL dump text (dump header + CREATE + INSERT)
+  /db.sql.gz      generated gzip of the fake SQL dump text
+  /index.php.bak  fake PHP source backup (define + credential name)
   /               no security headers + links exposing the vectors above
 
 The reflected-XSS variants behave like a plausible vulnerable app:
@@ -48,12 +56,17 @@ paths). All fixture secrets are fake by construction.
 The exposed-config paths above are deliberately NOT linked from the
 homepage (exactly like the pre-existing /.env): the exposedconfig /
 exposedgit / dirs engines discover them from their probe lists, so
-no crawler link is needed and none is planted.
+no crawler link is needed and none is planted. The new backup-family
+paths (2026-12-10) are likewise unlinked (only the pre-existing
+/backup.zip is linked): the backup engine discovers them from its
+root probe list.
 """
+import gzip
 import io
 import json
 import os
 import sys
+import tarfile
 import threading
 import time
 import zipfile
@@ -179,6 +192,63 @@ def make_backup_zip() -> bytes:
 
 
 BACKUP_ZIP = make_backup_zip()
+
+
+# Backup/exposure families (2026-12-10). All archives are constructed
+# deterministically in memory at startup from FAKE canary contents only —
+# no real data, and (scanner side) no extraction to disk ever happens.
+# Entry names mirror /backup.zip (README.txt + config/app.conf).
+def make_backup_tar() -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as tf:
+        for name, data in (
+            ("README.txt", b"ANPU benchmark fixture backup. Fake content.\n"),
+            ("config/app.conf", b"debug=true # fake fixture config\n"),
+        ):
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            info.mtime = 0
+            tf.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+BACKUP_TAR = make_backup_tar()
+# Deterministic gzip (mtime=0) around the same tar bytes.
+BACKUP_TGZ = gzip.compress(BACKUP_TAR, compresslevel=6, mtime=0)
+
+# Magic-only families: there is no stdlib 7z/rar parser, and the scanner's
+# confirmation for these families is exact signature magic + size sanity
+# by design. The fixtures therefore carry the real format signature header
+# bytes (7z: 6-byte signature + 2-byte version; RAR5: 8-byte signature)
+# padded to 512 bytes — an honest minimal header, not a fabricated archive
+# listing. No entry contents exist in these bytes.
+BACKUP_7Z = bytes.fromhex("377abcaf271c0004") + bytes(512 - 8)
+BACKUP_RAR = bytes.fromhex("526172211a070100") + bytes(512 - 8)
+
+FAKE_GZ_TEXT = (
+    "<?php\n"
+    "// FAKE fixture single-file gzip backup. Not real credentials.\n"
+    "define('DB_PASSWORD', 'ANPU_FIXTURE_CANARY_PW');\n"
+    "ANPU_FIXTURE_CANARY_API_KEY=ANPU_FIXTURE_CANARY_VALUE\n"
+)
+BACKUP_GZ = gzip.compress(FAKE_GZ_TEXT.encode(), compresslevel=6, mtime=0)
+
+FAKE_SQL_DUMP = (
+    "-- MySQL dump 10.13\n"
+    "-- FAKE fixture SQL dump. Not real data.\n"
+    "-- Host: localhost\n"
+    "CREATE TABLE users (id INT PRIMARY KEY, pw VARCHAR(255));\n"
+    "INSERT INTO users VALUES (1, 'ANPU_FIXTURE_CANARY_HASH');\n"
+    "INSERT INTO users VALUES (2, 'ANPU_FIXTURE_CANARY_HASH2');\n"
+)
+BACKUP_SQL_GZ = gzip.compress(FAKE_SQL_DUMP.encode(), compresslevel=6, mtime=0)
+
+FAKE_INDEX_PHP_BAK = (
+    "<?php\n"
+    "// FAKE fixture PHP source backup. Not real credentials.\n"
+    "define('APP_ENV', 'fixture');\n"
+    "$api_key = 'ANPU_FIXTURE_CANARY_VALUE';\n"
+)
 
 INDEX = """<!doctype html>
 <html><head><title>ANPU bench fixture</title></head>
@@ -377,6 +447,22 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, FAKE_PHP_CONFIG_BAK.encode(), "text/plain; charset=utf-8")
         elif path == "/backup.zip":
             self._send(200, BACKUP_ZIP, "application/zip")
+        elif path == "/backup.tar":
+            self._send(200, BACKUP_TAR, "application/x-tar")
+        elif path == "/backup.tgz":
+            self._send(200, BACKUP_TGZ, "application/gzip")
+        elif path == "/backup.7z":
+            self._send(200, BACKUP_7Z, "application/x-7z-compressed")
+        elif path == "/backup.rar":
+            self._send(200, BACKUP_RAR, "application/vnd.rar")
+        elif path == "/backup.gz":
+            self._send(200, BACKUP_GZ, "application/gzip")
+        elif path == "/dump.sql":
+            self._send(200, FAKE_SQL_DUMP.encode(), "text/plain; charset=utf-8")
+        elif path == "/db.sql.gz":
+            self._send(200, BACKUP_SQL_GZ, "application/gzip")
+        elif path == "/index.php.bak":
+            self._send(200, FAKE_INDEX_PHP_BAK.encode(), "text/plain; charset=utf-8")
         else:
             self._send(404, b"not found: " + path.encode()[:64])
 

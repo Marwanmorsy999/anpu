@@ -92,7 +92,8 @@ func TestRootBackupPathsIncludeBackupZip(t *testing.T) {
 }
 
 // Budget: endpoint-rich targets must not fan out unbounded — probes are
-// capped and stored findings stop at maxFindings once exposure is proven.
+// capped at maxProbes (root list first, then at most maxEndpointBases
+// endpoint bases). Findings are bounded by the probe list itself.
 func TestBackupProbeBudgetCapped(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/" {
@@ -102,7 +103,7 @@ func TestBackupProbeBudgetCapped(t *testing.T) {
 		// Every backup candidate looks exposed: distinct body per path so
 		// the soft-404 baseline never matches.
 		w.Header().Set("Content-Type", "text/plain")
-		body := fmt.Sprintf("<?php // backup of %s\n$secret = 'x';\n", r.URL.Path) + strings.Repeat("x", 300)
+		body := fmt.Sprintf("<?php // backup of %s\ndefine('DB_PASSWORD', 'x');\n", r.URL.Path) + strings.Repeat("x", 300)
 		_, _ = w.Write([]byte(body))
 	}))
 	defer srv.Close()
@@ -115,16 +116,21 @@ func TestBackupProbeBudgetCapped(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if len(res.Findings) > maxFindings {
-		t.Fatalf("findings must cap at %d, got %d", maxFindings, len(res.Findings))
-	}
+	sawWarning := false
 	for _, wmsg := range res.Warnings {
 		var probed, found int
 		if _, err := fmt.Sscanf(wmsg, "backup-scanner: probed %d candidate backup paths, found %d exposed files", &probed, &found); err == nil {
+			sawWarning = true
 			if probed > maxProbes {
 				t.Fatalf("probes must cap at %d, got %d", maxProbes, probed)
 			}
+			if found != len(res.Findings) {
+				t.Fatalf("warning found=%d, findings=%d", found, len(res.Findings))
+			}
 		}
+	}
+	if !sawWarning {
+		t.Fatal("expected verbose probe-count warning (probe arithmetic is also asserted in TestBackupBudgetArithmetic)")
 	}
 }
 
@@ -153,5 +159,14 @@ func TestBackupRealFileStillFound(t *testing.T) {
 	}
 	if len(res.Findings) == 0 {
 		t.Fatal("real .sql dump must be found")
+	}
+	confirmed := false
+	for _, f := range res.Findings {
+		if strings.Contains(f.Title, "Backup file exposed confirmed") && strings.HasSuffix(f.URL, ".sql") {
+			confirmed = true
+		}
+	}
+	if !confirmed {
+		t.Fatalf("sql dump with >=2 patterns must confirm, got %+v", res.Findings)
 	}
 }

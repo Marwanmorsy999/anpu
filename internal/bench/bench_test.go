@@ -26,15 +26,16 @@ func TestLoadShippedGroundTruth(t *testing.T) {
 	}
 	// 11 pre-existing signals + 8 exposed-config/secrets families
 	// (env-local/-production, web-config, compose, cloud-creds, git,
-	// config-bak, php-config-bak, 2026-12-10) = 19.
-	if len(gt.Signals) != 19 {
-		t.Fatalf("expected 19 signals, got %d", len(gt.Signals))
+	// config-bak, php-config-bak, 2026-12-10) + 6 backup/exposure
+	// families (backup-tar/-tgz/-7z/-rar/-sql/-suffix, 2026-12-10) = 25.
+	if len(gt.Signals) != 25 {
+		t.Fatalf("expected 25 signals, got %d", len(gt.Signals))
 	}
 	ids := map[string]bool{}
 	for _, s := range gt.Signals {
 		ids[s.ID] = true
 	}
-	for _, want := range []string{"weak-headers", "exposed-env", "backup-zip", "reflected-xss", "reflected-xss-attr", "reflected-xss-js", "reflected-xss-url", "open-redirect", "open-redirect-backslash", "open-redirect-encoding", "open-redirect-allowlist", "exposed-env-local", "exposed-env-production", "exposed-web-config", "exposed-compose", "exposed-cloud-creds", "exposed-git", "exposed-config-bak", "exposed-php-config-bak"} {
+	for _, want := range []string{"weak-headers", "exposed-env", "backup-zip", "backup-tar", "backup-tgz", "backup-7z", "backup-rar", "backup-sql", "backup-suffix", "reflected-xss", "reflected-xss-attr", "reflected-xss-js", "reflected-xss-url", "open-redirect", "open-redirect-backslash", "open-redirect-encoding", "open-redirect-allowlist", "exposed-env-local", "exposed-env-production", "exposed-web-config", "exposed-compose", "exposed-cloud-creds", "exposed-git", "exposed-config-bak", "exposed-php-config-bak"} {
 		if !ids[want] {
 			t.Fatalf("missing signal %q", want)
 		}

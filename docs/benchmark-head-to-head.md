@@ -1739,7 +1739,7 @@ is 3 runs (stability check).
 | `backup-7z` (backup archives) | 5/5 | 3/3 | `zip-backup-files` matrix |
 | `backup-rar` (backup archives) | 5/5 | 3/3 | `zip-backup-files` matrix |
 | `backup-sql` (SQL dumps) | 5/5 | 3/3 | `mysql-dump` at `/dump.sql` |
-| `backup-suffix` (suffix copies) | 5/5 | 0/3 | `php-backup-files` probes the `/index.php`+`.bak` combo; its matcher conjuncts (DB-define token, text/plain header) are not met by the fixture shape |
+| `backup-suffix` (suffix copies) | 5/5 | 0/3 | `php-backup-files` probes the `/index.php`+`.bak` combo; the DB-token word group in its matcher is not met (fixture defines `APP_ENV`, no DB define; the text/plain header conjunct is met) |
 
 Out-of-scope signals — ANPU-only rows, no nuclei comparison made
 (declared out above; not compared):
@@ -1760,18 +1760,23 @@ ANPU advanced: every run HIT all 25 signals with verdict `ok`;
 bench-record durations 528.948–539.839 s (median 533.985 s; the
 5-run bench invocation wall was 2676.243 s). Nuclei subset: 23 / 24 /
 24 findings in runs 1–3 (20 / 21 / 21 mapped under the rules above;
-8 distinct template-ids across runs). Unmapped nuclei findings:
+8 distinct template-ids across runs; `laravel-env` fired at
+`/.env.local` in runs 2–3 only, which accounts for the run-1 23 vs
+24 findings variance, and the `exposed-env-local` verdict is 3/3
+unaffected). Unmapped nuclei findings:
 3 per run, all `zip-backup-files` at served paths with no dedicated
 signal — `/backup.gz` ×1 and `/db.sql.gz` ×2 per run — counted,
-never auto-labelled.
+never auto-labelled. All counts in this section are under the
+declared subset scope above.
 
 Request totals per config (fixture access-log deltas; a volume
 observation only, not an efficiency claim): ANPU advanced ×5 =
 12,150 (2,430/run average); nuclei subset runs = 5,891 / 5,916 /
-5,947 (17,754 total), walls 46.519 / 46.584 / 46.366 s. ANPU issued
-~2.4× the subset's per-run requests for its 5-run phase total
-against three single nuclei runs — reported as volume on this
-fixture only.
+5,947 (17,754 total), walls 46.519 / 46.584 / 46.366 s. Per run, the
+nuclei subset issued ~2.4× ANPU's requests (~5,918/run average vs
+ANPU's 2,430/run; ANPU's 5-run total of 12,150 is ~2.05× a single
+nuclei subset run) — reported as volume on this fixture only, not
+an efficiency claim.
 
 Reconciliation (fixture access log, 29,905 lines total):
 
@@ -1785,7 +1790,8 @@ Reconciliation (fixture access log, 29,905 lines total):
 
 Phase snapshots were contiguous (each phase's before-count equals
 the previous phase's after-count; first before = 1 readiness line,
-last after = 29,905). By method overall: GET 29,561, POST 208, HEAD
+last after = 29,905; counts under the declared subset scope above).
+By method overall: GET 29,561, POST 208, HEAD
 65, OPTIONS 16, DEBUG 8, TRACE 10, PUT 6, TEST 5, TRACK 5, DELETE 3,
 PURGE 3, and 15 malformed/early-parse lines logged with no method.
 The fixture was terminated after the runs; port 8901 verified free.
@@ -1807,7 +1813,12 @@ the update is:
 - **Nuclei subset, fair misses (templates present and probing the
   path, matcher did not fire):** exposed-env is weakest (2 of 3
   signals miss — `exposed-env`, `exposed-env-production` — while
-  `exposed-env-local` hits on its `APP_NAME=` line), followed by
+  `exposed-env-local` hits on its `APP_NAME=` line; note
+  `generic-env`, the natural `/.env` counterpart, sits outside the
+  declared subset by the directory rule, so this fair-miss label
+  rests on the in-subset framework env templates
+  (`laravel-env`/`codeigniter-env` matchers), not on a full-bundle
+  comparison), followed by
   exposed-config files (`exposed-web-config`, `exposed-compose`
   miss on matcher shape, above) and suffix copies (`backup-suffix`
   0/3). These are fair misses under the declared scope: the frozen
@@ -1848,9 +1859,10 @@ the update is:
   both sides were counted at the fixture access log, and are a
   volume observation, not an efficiency claim.
 - Bundle pin date bounds the nuclei row: template contents are
-  those of v10.5.4 as downloaded on 2026-12-11; later template
-  releases are unmeasured. The on-disk tarball was quarantined by
+  those of v10.5.4 as downloaded on 2026-12-11 (bundle download and
+  freeze on 2026-12-11; the measurement runs crossed local midnight
+  — the nuclei runs landed 2026-12-12 ~00:01 local, still
+  2026-12-11 UTC — so this section is dated by its freeze/download
+  date); later template releases are unmeasured. The on-disk tarball was quarantined by
   Windows Defender after hashing (see Method); provenance rests on
   the recorded sha256/size over two identical in-memory downloads.
-
-

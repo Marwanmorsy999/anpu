@@ -46,9 +46,26 @@ var (
 
 // sensitiveEnvKeySubstrings mark a key name as credential-like. Key
 // NAMES are not secret and may appear in evidence; values never do.
+// DATABASE_URL is deliberately absent: the name alone says nothing
+// about whether the value carries credentials, so a DATABASE_URL
+// key confirms only via the shaped connection-string leg below
+// (a password-bearing `scheme://user:pass@host` value).
 var sensitiveEnvKeySubstrings = []string{
 	"SECRET", "TOKEN", "PASSWORD", "PASSWD", "API_KEY", "APIKEY",
-	"PRIVATE_KEY", "ACCESS_KEY", "DB_PASS", "DATABASE_URL",
+	"PRIVATE_KEY", "ACCESS_KEY", "DB_PASS",
+}
+
+// maxEvidenceKeyNameLen bounds one key name in env evidence. Names
+// longer than this are truncated with an ellipsis (the distinct-pair
+// count is unaffected): key names are not secret, but unbounded
+// evidence length from a single name is sloppy.
+const maxEvidenceKeyNameLen = 64
+
+func displayKeyName(k string) string {
+	if len(k) > maxEvidenceKeyNameLen {
+		return k[:maxEvidenceKeyNameLen] + "…"
+	}
+	return k
 }
 
 func classify(p probe, body string) (contentLevel, string) {
@@ -114,7 +131,11 @@ func classifyEnv(body string) (contentLevel, string) {
 	if len(shown) > 8 {
 		shown = shown[:8]
 	}
-	names := strings.Join(shown, ", ")
+	display := make([]string, len(shown))
+	for i, k := range shown {
+		display[i] = displayKeyName(k)
+	}
+	names := strings.Join(display, ", ")
 	if len(keys) > 8 {
 		names += ", ..."
 	}
@@ -208,15 +229,27 @@ func classifyAWSCreds(body string) (contentLevel, string) {
 // classifyPHPBak (PHP config backup served as plain text): CONFIRMED
 // requires a <?php open tag, a config define/assignment, and a
 // credential-named assignment (DB_PASSWORD/password/secret/api-key
-// style). <?php plus a config define without a credential name is a
-// candidate. HTML or generic text without <?php is no finding, so a
-// .bak path serving a web page never confirms.
+// style). The credential-name leg is scoped to define/assignment
+// lines only (lines matching phpConfigRe): a PASSWORD word in an
+// unrelated comment or string does not confirm. <?php plus a config
+// define without a credential name on such a line is a candidate.
+// HTML or generic text without <?php is no finding, so a .bak path
+// serving a web page never confirms.
 func classifyPHPBak(body string) (contentLevel, string) {
 	if !phpOpenRe.MatchString(body) {
 		return levelNone, ""
 	}
-	cfg := phpConfigRe.MatchString(body)
-	cred := phpCredNameRe.MatchString(body)
+	cfg := false
+	cred := false
+	for _, line := range strings.Split(body, "\n") {
+		if !phpConfigRe.MatchString(line) {
+			continue
+		}
+		cfg = true
+		if phpCredNameRe.MatchString(line) {
+			cred = true
+		}
+	}
 	if !cfg {
 		return levelNone, ""
 	}

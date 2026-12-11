@@ -98,7 +98,7 @@ func allToolsRanked() []toolInfo {
 		{"BrokenLink", "same-host broken links, soft-404 baseline (max 10)", "safe", 1},
 		{"OriginIP", "origin-IP signals CNAME/DNS/direct-IP title (max 3 reqs)", "safe", 1},
 		// Wave 1 batches 2-5 — native engines (preview: landing per wave).
-		{"ExposedGit", "exposed .git detection-only, dual-marker (4 reqs)", "advanced", 2},
+		{"ExposedGit", "exposed .git detection-only, HEAD+config corroborated (4 reqs)", "advanced", 2},
 		{"ExposedConfig", "exposed SVN/HG/BZR/ENV/config dumps, content-pattern confirmed (14 reqs)", "advanced", 2},
 		{"Actuator", "Spring Actuator pack, headers-only on heapdump (12 reqs)", "advanced", 2},
 		{"DebugPages", "Laravel/Django/Rails/phpinfo/server-status (9 reqs)", "advanced", 2},

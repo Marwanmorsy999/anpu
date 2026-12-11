@@ -13,9 +13,10 @@
 // primary content pattern PLUS a second distinct pattern family in
 // the same body (see classify.go for the per-class patterns and
 // thresholds). Status/existence alone never confirms, and a single
-// weak pattern is a Medium/Medium candidate with the
-// pre-sharpening title. Legacy VCS/DS_Store markers keep their
-// pre-existing single-marker tier (Medium/High).
+// weak pattern is a Medium/Medium candidate (env candidates keep
+// their pre-sharpening titles; the new config classes use
+// "Possible exposed …" candidate titles). Legacy VCS/DS_Store
+// markers keep their pre-existing single-marker tier (Medium/High).
 //
 // Redaction (hard rule): findings never contain matched secret
 // values or body excerpts. Evidence names pattern types, presence,

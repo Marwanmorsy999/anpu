@@ -23,7 +23,8 @@ func TestClassifyEnv(t *testing.T) {
 	}{
 		{"confirmed shaped value", "APP_NAME=x\nAWS_ACCESS_KEY_ID=AKIAANPUFIXTURECANAR\n", levelConfirmed},
 		{"confirmed sensitive key name", "APP_NAME=x\nMY_SECRET_TOKEN=plainvalue123\n", levelConfirmed},
-		{"confirmed conn string password", "APP_NAME=x\nDATABASE_URL=postgres://u:p@h/db\n", levelConfirmed},
+		{"confirmed conn string password", "APP_NAME=x\nDATABASE_URL=postgres://u:p@h/db\n", levelConfirmed}, // shaped-value leg only: DATABASE_URL is not a sensitive name
+		{"candidate DATABASE_URL sqlite no password", "APP_NAME=x\nDATABASE_URL=sqlite:///bench.db\n", levelCandidate},
 		{"candidate single pair", "MY_SECRET_TOKEN=plainvalue123\n", levelCandidate},
 		{"candidate pairs no credential family", "APP_NAME=x\nAPP_DEBUG=true\n", levelCandidate},
 		{"duplicate key counts once", "APP_NAME=x\nAPP_NAME=y\n", levelCandidate},
@@ -42,6 +43,24 @@ func TestClassifyEnv(t *testing.T) {
 				t.Fatal("non-none level must carry evidence")
 			}
 		})
+	}
+}
+
+func TestClassifyEnvKeyNameCap(t *testing.T) {
+	overlong := strings.Repeat("A", 100)
+	body := overlong + "=value123\nAPP_NAME=x\n"
+	got, ev := classify(probe{kind: kindEnv}, body)
+	if got != levelCandidate {
+		t.Fatalf("level=%v want candidate (evidence %q)", got, ev)
+	}
+	if strings.Contains(ev, overlong) {
+		t.Fatalf("evidence prints the full overlong key name: %q", ev)
+	}
+	if !strings.Contains(ev, strings.Repeat("A", 64)+"…") {
+		t.Fatalf("evidence must show the name truncated at 64 chars with ellipsis: %q", ev)
+	}
+	if len(ev) > 256 {
+		t.Fatalf("evidence unbounded by overlong key name: %d bytes %q", len(ev), ev)
 	}
 }
 
@@ -127,6 +146,7 @@ func TestClassifyPHPBak(t *testing.T) {
 	}{
 		{"confirmed define password", "<?php\ndefine('DB_HOST','localhost');\ndefine('DB_PASSWORD','x');\n", levelConfirmed},
 		{"candidate define no credential name", "<?php\ndefine('DB_HOST','localhost');\ndefine('DB_NAME','bench');\n", levelCandidate},
+		{"candidate password word in comment only", "<?php\n// rotate the PASSWORD regularly\ndefine('DB_HOST','localhost');\n", levelCandidate},
 		{"none html bak page", "<html><body>config backup missing</body></html>", levelNone},
 		{"none generic text password", "db password is hunter2 renamed value\n", levelNone},
 		{"none php without config define", "<?php echo 'hello';\n", levelNone},

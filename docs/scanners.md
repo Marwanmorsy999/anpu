@@ -196,7 +196,7 @@ The directory/path engine probes a controlled set of sensitive paths and establi
 
 | Class (paths) | Primary pattern | Second family (confirmation leg) | Candidate when |
 |---|---|---|---|
-| Env files (`/.env`, `/.env.local`, `/.env.production`) | `KEY=VALUE` lines with non-empty values | ≥2 **distinct** keys **and** a credential pattern: credential-shaped value (AKIA-style, `sk_live`/`sk_test`-style, or a password-bearing connection string) **or** a credential-like key name (`*SECRET*`, `*TOKEN*`, `*PASSWORD*`, `*API_KEY*`, `DATABASE_URL`, …) | Exactly 1 pair, or ≥2 pairs with no credential pattern |
+| Env files (`/.env`, `/.env.local`, `/.env.production`) | `KEY=VALUE` lines with non-empty values | ≥2 **distinct** keys **and** a credential pattern: credential-shaped value (AKIA-style, `sk_live`/`sk_test`-style, or a password-bearing connection string) **or** a credential-like key name (`*SECRET*`, `*TOKEN*`, `*PASSWORD*`, `*API_KEY*`, …; `DATABASE_URL` alone is not one — it confirms only via a password-bearing connection-string value) | Exactly 1 pair, or ≥2 pairs with no credential pattern |
 | IIS config (`/web.config`, `/web.config.bak`) | `<configuration>` root element | `<connectionStrings>` or `<appSettings>` present | `<configuration>` alone |
 | Compose (`/docker-compose.yml`) | Top-level `services:` key | ≥2 distinct subkey families among `image`/`build`, `environment`, `ports` | `services:` with ≤1 subkey family |
 | Cloud credentials (`/.aws/credentials`) | AWS-style INI with `aws_access_key_id` / `aws_secret_access_key` keys | Profile section **plus both** keys | Section + one key, or both keys without a section |

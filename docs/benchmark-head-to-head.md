@@ -1222,7 +1222,11 @@ new pre-existing `dirs` status-only findings ("<path> returned
 HTTP 200") at paths the fixture now serves (`/.env.local`,
 `/.env.production`, `/web.config`, `/.aws/credentials`,
 `/.git/HEAD`, `/.git/config`, `/config.php.bak`) — dirs counts
-were already probing those URLs and previously got 404s.
+were already probing those URLs and previously got 404s. (The
+confirmed subtotal rose +14, 27 → 41: the 8 new confirmed findings
+plus 6 of the 7 new dirs findings at High/High; the `/web.config`
+dirs row is Info-tier and counts in the +15 total but not as
+confirmed.)
 
 The gated `docs/benchmark.md` table was regenerated via
 `--refresh-docs` (runs=1, safe+advanced; that run's own access-log

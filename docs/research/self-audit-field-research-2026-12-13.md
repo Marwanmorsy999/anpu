@@ -51,8 +51,9 @@ redirectpack families match the WHATWG subset they claim; backup
 `listingConfirms` on benign-name archives is by-design documented
 exposure (format proof), not a browser/server execution claim.
 
-Audit counts (Appendix A): 1 P0, 3 stale, 2 overclaim, 1 drift,
-3 inconsistency, plus verified-no-drift items and cleared candidates.
+Audit counts (Appendix A): P0=1, stale=3, overclaim=2, drift=1,
+inconsistency=3, verified/cleared=7, plus the A12 contract-risk row
+noted separately (mirroring Appendix A accounting exactly).
 No gated drift in `docs/benchmark.md`: 25 bench signals, safe 13 /
 advanced 82 findings, provenance digest `b03c03443e42` recomputed =
 `sha256(tests/bench/ground-truth.yml)[:12]`.
@@ -700,7 +701,7 @@ counted as doc overclaim).
 
 | # | Topic | Claim supported | URL | Source type | Verified-from-source? |
 |---|---|---|---|---|---|
-| X1 | SVG animation events | `beginEvent`/`onbegin` belongs to `SVGAnimationElement` | `https://developer.mozilla.org/en-US/docs/Web/API/SVGAnimationElement/onbegin` | official docs (MDN) | Yes — fetched page text defines the event on that interface |
+| X1 | SVG animation events | `beginEvent`/`onbegin` belongs to `SVGAnimationElement` | `https://developer.mozilla.org/en-US/docs/Web/API/SVGAnimationElement/beginEvent_event` | official docs (MDN) | Yes — fetched page text defines the event on that interface |
 | X2 | `load` event | `load` fires for window/page load (not generic elements) | `https://developer.mozilla.org/en-US/docs/Web/API/GlobalEventHandlers/onload` | official docs (MDN) | Yes — fetched page text |
 | X3 | Event-handler attributes | Handlers defined per element interface (§8.1.8.2) | `https://html.spec.whatwg.org/multipage/webappapis.html#event-handler-content-attributes` | spec (WHATWG HTML) | Yes — fetched; TOC §8.1.8.x read (full page truncated by fetcher, TOC + §8.1.8 headings verified) |
 | X4 | URL parsing | Tab/LF/CR stripping, special-scheme backslash + ignore-slashes, `@` userinfo, UTS46 host (§§3.3, 3.5, 4.4) | `https://url.spec.whatwg.org/` | spec (WHATWG URL) | Yes — fetched; §1.1 validation table + §§3.x read |

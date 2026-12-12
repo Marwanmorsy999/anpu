@@ -47,6 +47,13 @@ func TestClassifyDalfoxReflectionContext(t *testing.T) {
 		{"script-double-js-single-newline", "<html><body><script><!--<script>\nvar q='MARKERx';</script></script></body></html>", dalfoxCtxScriptDoubleJSSingle},
 		{"script-double-js-backtick-newline", "<html><body><script><!--<script>\nvar q=`MARKERx`;</script></script></body></html>", dalfoxCtxScriptDoubleJSBacktick},
 		{"script-double-code-newline", "<html><body><script><!--<script>\nvar q=MARKERx;</script></script></body></html>", dalfoxCtxScriptDoubleCode},
+		// Fix round B2: a marker still inside a JS comment (block
+		// comment unterminated at the marker, or trailing // comment
+		// on the marker line) is inert text, never code — retained
+		// candidate. A terminated comment before the marker is fine.
+		{"script-double-code-block-comment", "<html><body><script><!--<script>\n/* var q=MARKERx; */</script></script></body></html>", dalfoxCtxScriptDoubleEscaped},
+		{"script-double-code-line-comment", "<html><body><script><!--<script>\n// var q=MARKERx;</script></script></body></html>", dalfoxCtxScriptDoubleEscaped},
+		{"script-double-js-after-terminated-comment", "<html><body><script><!--<script>\n/* x */ var q=\"MARKERx\";</script></script></body></html>", dalfoxCtxScriptDoubleJSDouble},
 		{"script-double-code-sameline", `<html><body><script><!--<script>var q=MARKERx;</script></script></body></html>`, dalfoxCtxScriptDoubleEscaped},
 		{"script-double-markup-after-deescape-newline", "<html><body><script><!--<script>\n</script><p>MARKERx</p></script></body></html>", dalfoxCtxScriptDoubleEscaped},
 		{"script-double-js-nonjs-type-newline", "<html><body><script type=\"application/json\"><!--<script>\nvar q=\"MARKERx\";</script></script></body></html>", dalfoxCtxScriptData},
@@ -83,6 +90,16 @@ func TestClassifyDalfoxReflectionContext(t *testing.T) {
 		{"event-unquoted-jsstring", `<html><body><button onclick=show('MARKERx')>x</button></body></html>`, dalfoxCtxJSEvent},
 		{"event-on-template-tag", `<html><body><template onclick="show('MARKERx')"></template></body></html>`, dalfoxCtxTemplate},
 		{"event-on-select-tag", `<html><body><select onclick="show('MARKERx')"></select></body></html>`, dalfoxCtxSelect},
+		// Fix round B1: only compiling handler attributes promote —
+		// end-tag attributes are ignored, duplicates are dropped
+		// (first wins), and unknown on* names never compile. The
+		// uppercase pin verifies the classifier's lowercased prefix
+		// (ONCLICK still promotes).
+		{"event-endtag", `<html><body></button onclick="show('MARKERx')">x</button></body></html>`, dalfoxCtxJSEvent},
+		{"event-duplicate-second", `<html><body><button onclick="show('x')" onclick="show('MARKERx')">x</button></body></html>`, dalfoxCtxJSEvent},
+		{"event-onfoo-nonhandler", `<html><body><button onfoo="show('MARKERx')">x</button></body></html>`, dalfoxCtxJSEvent},
+		{"event-uppercase-onclick", `<html><body><BUTTON ONCLICK="show('MARKERx')">x</BUTTON></body></html>`, dalfoxCtxJSEventStrSingle},
+		{"event-comment-in-string", `<html><body><button onclick="show('/*', 'MARKERx')">x</button></body></html>`, dalfoxCtxJSEventStrSingle},
 		{"comment", `<html><!-- MARKERx --><p>hi</p></html>`, dalfoxCtxComment},
 		{"script-src-nonnav", `<html><head><script src="MARKERx"></script></head></html>`, dalfoxCtxURLNonNav},
 		{"title-rcdata", `<html><head><title>Results MARKERx</title></head></html>`, dalfoxCtxRCDATA},
@@ -196,6 +213,38 @@ func TestDalfoxScriptTypeDefensiveLowercase(t *testing.T) {
 	} {
 		if got := dalfoxScriptTypeIsJS(map[string]string{"type": tc.v}); got != tc.want {
 			t.Errorf("type %q: got %v want %v", tc.v, got, tc.want)
+		}
+	}
+}
+
+// TestScanJSStringQuoteExPins pins the fix-round B2 in-comment
+// report (and that the scanJSStringQuote wrapper keeps its
+// quote-only semantics): unterminated block comments and trailing
+// line comments reaching the snippet end are in-comment; terminated
+// comments and comment markers inside JS strings are not.
+func TestScanJSStringQuoteExPins(t *testing.T) {
+	cases := []struct {
+		s         string
+		wantQuote byte
+		wantIn    bool
+	}{
+		{"var q=1;", 0, false},
+		{`var q="x`, '"', false},
+		{"/* x", 0, true},
+		{"/* x */ var q=", 0, false},
+		{"// x", 0, true},
+		{"// x\nvar q=", 0, false},
+		{"show('/*', '", '\'', false},
+		{"show('x') /*", 0, true},
+		{"var q='/*", '\'', false},
+	}
+	for _, c := range cases {
+		q, in := scanJSStringQuoteEx(c.s)
+		if q != c.wantQuote || in != c.wantIn {
+			t.Errorf("scanJSStringQuoteEx(%q) = (%q,%v) want (%q,%v)", c.s, q, in, c.wantQuote, c.wantIn)
+		}
+		if got := scanJSStringQuote(c.s); got != c.wantQuote {
+			t.Errorf("scanJSStringQuote(%q) = %q want %q (wrapper must not change quote semantics)", c.s, got, c.wantQuote)
 		}
 	}
 }
@@ -354,12 +403,12 @@ func TestDalfoxProbesForContextPromotedFamilies(t *testing.T) {
 		wantSecond string
 		wantLen    int
 	}{
-		{dalfoxCtxJSEventStrSingle, `';alert(1);//tok-p`, `';alert(1),alert(1);//tok-s`, 4},
-		{dalfoxCtxJSEventStrDouble, `";alert(1);//tok-p`, `";alert(1),alert(1);//tok-s`, 4},
-		{dalfoxCtxJSEventStrBacktick, "`;alert(1);//tok-p", "`;alert(1),alert(1);//tok-s", 4},
-		{dalfoxCtxScriptDoubleJSDouble, `";alert(1);//tok-p`, `";alert(1),alert(1);//tok-s`, 4},
-		{dalfoxCtxScriptDoubleJSSingle, `';alert(1);//tok-p`, `';alert(1),alert(1);//tok-s`, 4},
-		{dalfoxCtxScriptDoubleJSBacktick, "`;alert(1);//tok-p", "`;alert(1),alert(1);//tok-s", 4},
+		{dalfoxCtxJSEventStrSingle, `';alert(1);//tok-p`, `'-alert(1)-'tok-s`, 4},
+		{dalfoxCtxJSEventStrDouble, `";alert(1);//tok-p`, `"-alert(1)-"tok-s`, 4},
+		{dalfoxCtxJSEventStrBacktick, "`;alert(1);//tok-p", "`-alert(1)-`tok-s", 4},
+		{dalfoxCtxScriptDoubleJSDouble, `";alert(1);//tok-p`, `"-alert(1)-"tok-s`, 4},
+		{dalfoxCtxScriptDoubleJSSingle, `';alert(1);//tok-p`, `'-alert(1)-'tok-s`, 4},
+		{dalfoxCtxScriptDoubleJSBacktick, "`;alert(1);//tok-p", "`-alert(1)-`tok-s", 4},
 		{dalfoxCtxScriptDoubleCode, ";alert(1);//tok-p", "\nalert(1);//tok-s", 3},
 	}
 	for _, c := range cases {
@@ -484,6 +533,12 @@ func reflectiveHandler(transform func(string) string) http.HandlerFunc {
 			_, _ = w.Write([]byte(`<html><body><button onclick="` + q + `">x</button></body></html>`))
 		case "/event-handler-unquoted":
 			_, _ = w.Write([]byte(`<html><body><button onclick=show('` + q + `')>x</button></body></html>`))
+		case "/event-handler-endtag":
+			_, _ = w.Write([]byte(`<html><body></button onclick="show('` + q + `')">x</button></body></html>`))
+		case "/event-handler-duplicate":
+			_, _ = w.Write([]byte(`<html><body><button onclick="show('x')" onclick="show('` + q + `')">x</button></body></html>`))
+		case "/event-handler-onfoo":
+			_, _ = w.Write([]byte(`<html><body><button onfoo="show('` + q + `')">x</button></body></html>`))
 		case "/script-raw":
 			_, _ = w.Write([]byte(`<html><body><script>var q=` + q + `;</script></body></html>`))
 		case "/quoted-gt":
@@ -518,6 +573,8 @@ func reflectiveHandler(transform func(string) string) http.HandlerFunc {
 			_, _ = w.Write([]byte(`<html><body><script><!--<script>var q="` + q + `";</script></script></body></html>`))
 		case "/script-double-code":
 			_, _ = w.Write([]byte("<html><body><script><!--<script>\nvar q=" + q + ";</script></script></body></html>"))
+		case "/script-double-code-comment":
+			_, _ = w.Write([]byte("<html><body><script><!--<script>\n/* var q=" + q + "; */</script></script></body></html>"))
 		case "/template-double-js-newline":
 			_, _ = w.Write([]byte("<html><body><template><script><!--<script>\nvar q=\"" + q + "\";</script></script></template></body></html>"))
 		case "/template-double-escape":
@@ -676,6 +733,14 @@ func TestDalfoxEmbeddedCandidateOnlySinks(t *testing.T) {
 		// handler shape moved to the confirmed suite above).
 		"/event-handler-code?q=anpu",
 		"/event-handler-unquoted?q=anpu",
+		// Fix round B1/B2 non-compiling/inert shapes: end-tag and
+		// duplicate handler attributes and unknown on* names never
+		// compile; a JS-comment reflection in double-escaped code
+		// position is inert text. All stay exactly one candidate.
+		"/event-handler-endtag?q=anpu",
+		"/event-handler-duplicate?q=anpu",
+		"/event-handler-onfoo?q=anpu",
+		"/script-double-code-comment?q=anpu",
 		"/long-title?q=anpu",
 		"/long-title-tag?q=anpu",
 		"/long-json?q=anpu",

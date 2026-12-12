@@ -75,9 +75,14 @@
 //     template/select/frameset/script/RCDATA/raw-text opening tag —
 //     those keep their candidate kinds below), found by the in-tag
 //     scan; the inner JS string quote is tracked with
-//     scanJSStringQuote against the attribute value prefix. Events
-//     need interaction (a click), like the navigational-URL
-//     javascript: precedent, which is also confirmable.
+//     scanJSStringQuote against the attribute value prefix. The
+//     attribute must be one browsers actually compile (fix round):
+//     a known event-handler name (dalfoxKnownEventHandlerAttrs —
+//     arbitrary on* names never compile), its first occurrence in
+//     the tag (duplicates are dropped, first wins), on a start tag
+//     (end-tag attributes are ignored). Events need interaction
+//     (a click), like the navigational-URL javascript: precedent,
+//     which is also confirmable.
 //   - script-double-escaped-js-{double,single,backtick} and
 //     script-double-escaped-code (PR-B): inside a JS-typed <script>
 //     in plain body context (template/select/frameset ancestors win
@@ -95,7 +100,11 @@
 //     the newline does when the element closes (script text executes
 //     as JS on close regardless of escape state), and (iii) the
 //     marker is in a JS-string (per quote) or raw JS-code position
-//     (scanJSStringQuote on the script content prefix).
+//     (scanJSStringQuote on the script content prefix) and NOT
+//     inside a JS comment (unterminated block comment or trailing
+//     // comment at the marker — scanJSStringQuoteEx; in-comment
+//     reflections are inert text and keep the retained candidate
+//     kind).
 //
 // CANDIDATE-ONLY contexts (a candidate finding is possible, a
 // confirmation never is — the sink position does not execute injected
@@ -114,7 +123,9 @@
 //     drop back to escaped the following markup is still inert
 //     script text: a probe there only de-escapes, it does not
 //     execute), same-line-as-`<!--` reflections (JS Annex B
-//     single-line comment), markers no longer in double-escaped
+//     single-line comment), in-JS-comment reflections (block/line
+//     comments reaching the marker), markers no longer in
+//     double-escaped
 //     state (escaped after a drop, or data after a "-->" exit), and
 //     all template/select/frameset-wrapped variants (the container
 //     kinds win). Script closes are honoured only per the escape
@@ -128,8 +139,10 @@
 //     JS-string subkinds above promote): every other position in an
 //     event-handler attribute value (on*) — JS code directly in the
 //     handler (onclick="MARKER"), unquoted handler values, handler
-//     attribute-name/tag positions, and handlers on
-//     template/select/frameset/script/RCDATA/raw-text opening tags.
+//     attribute-name/tag positions, handlers on
+//     template/select/frameset/script/RCDATA/raw-text opening tags,
+//     and non-compiling attributes (end-tag, duplicate, or
+//     unknown on* names — browsers never run those).
 //     Browsers entity-decode handler attribute values before running
 //     them, so an entity-encoded control does not neutralize there
 //     (the promoted subkinds use the JS-escaped control instead —
@@ -271,22 +284,41 @@ func dalfoxIsJSEventStringContext(ctx string) bool {
 // and // / /* */ comments are skipped. Regex literals are not modelled
 // (documented limit): a quote inside a regex can flip the state.
 func scanJSStringQuote(s string) byte {
+	q, _ := scanJSStringQuoteEx(s)
+	return q
+}
+
+// scanJSStringQuoteEx is scanJSStringQuote plus an explicit
+// in-comment report: inComment is true when the snippet ends inside
+// an unterminated /*…*/ block comment or a // line comment that
+// reaches the end of the snippet without a newline (so a marker at
+// the snippet end sits inside that comment, where JS payloads are
+// inert text). Comment openers inside JS strings are string content,
+// not comments (the string state is tracked first). The PR-B
+// double-escape promotion gates on this; the plain scanJSStringQuote
+// callers keep the pre-existing quote-only semantics.
+func scanJSStringQuoteEx(s string) (byte, bool) {
 	var state byte
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if state == 0 {
 			if c == '/' && i+1 < len(s) && s[i+1] == '/' {
-				for i < len(s) && s[i] != '\n' {
-					i++
+				j := i + 2
+				for j < len(s) && s[j] != '\n' {
+					j++
 				}
+				if j >= len(s) {
+					return 0, true
+				}
+				i = j // loop increment moves past the newline
 				continue
 			}
 			if c == '/' && i+1 < len(s) && s[i+1] == '*' {
-				i += 2
-				for i+1 < len(s) && (s[i] != '*' || s[i+1] != '/') {
-					i++
+				end := strings.Index(s[i+2:], "*/")
+				if end < 0 {
+					return 0, true
 				}
-				i++ // land on the closing slash; loop increment moves past
+				i = i + 2 + end + 1 // land on the closing slash; loop increment moves past
 				continue
 			}
 			if c == '"' || c == '\'' || c == '`' {
@@ -302,7 +334,7 @@ func scanJSStringQuote(s string) byte {
 			state = 0
 		}
 	}
-	return state
+	return state, false
 }
 
 func dalfoxJSContextForQuote(q byte) string {
@@ -354,16 +386,21 @@ func dalfoxIsSpace(c byte) bool {
 // attribute values. When the tag is unterminated at the end of the
 // prefix (the marker sits inside it), curAttr/curQuote/curValue
 // describe the attribute value containing the marker (curAttr empty
-// when the marker is in tag-name or between-attributes position).
+// when the marker is in tag-name or between-attributes position);
+// curDuplicate reports whether curAttr repeats an earlier attribute
+// name in the same tag (browsers drop duplicate attributes — the
+// first occurrence wins, matching attrs — so a handler in a later
+// duplicate never compiles).
 type dalfoxTagParse struct {
-	name       string
-	closing    bool
-	attrs      map[string]string
-	end        int // index just past '>' when terminated; len(s) otherwise
-	terminated bool
-	curAttr    string
-	curQuote   byte
-	curValue   string
+	name         string
+	closing      bool
+	attrs        map[string]string
+	end          int // index just past '>' when terminated; len(s) otherwise
+	terminated   bool
+	curAttr      string
+	curQuote     byte
+	curValue     string
+	curDuplicate bool
 }
 
 // parseDalfoxTag scans one tag quote-aware: '>' / '<' / '=' inside a
@@ -419,7 +456,8 @@ func parseDalfoxTag(s string, lt int) dalfoxTagParse {
 			i++
 		}
 		if i >= len(s) {
-			out.curAttr, out.curQuote, out.curValue = aName, 0, ""
+			_, dup := out.attrs[aName]
+			out.curAttr, out.curQuote, out.curValue, out.curDuplicate = aName, 0, "", dup
 			return out // marker starts an unquoted value
 		}
 		if s[i] == '"' || s[i] == '\'' {
@@ -430,11 +468,12 @@ func parseDalfoxTag(s string, lt int) dalfoxTagParse {
 				j++
 			}
 			val := s[vstart:j]
-			if _, ok := out.attrs[aName]; !ok {
+			_, dup := out.attrs[aName]
+			if !dup {
 				out.attrs[aName] = val
 			}
 			if j >= len(s) {
-				out.curAttr, out.curQuote, out.curValue = aName, q, val
+				out.curAttr, out.curQuote, out.curValue, out.curDuplicate = aName, q, val, dup
 				return out // marker inside quoted value
 			}
 			i = j + 1
@@ -445,11 +484,12 @@ func parseDalfoxTag(s string, lt int) dalfoxTagParse {
 			i++
 		}
 		val := s[vstart:i]
-		if _, ok := out.attrs[aName]; !ok {
+		_, dup := out.attrs[aName]
+		if !dup {
 			out.attrs[aName] = val
 		}
 		if i >= len(s) {
-			out.curAttr, out.curQuote, out.curValue = aName, 0, val
+			out.curAttr, out.curQuote, out.curValue, out.curDuplicate = aName, 0, val, dup
 			return out // marker inside unquoted value
 		}
 	}
@@ -867,6 +907,48 @@ func dalfoxNavigationalURLPair(tag, attr string) bool {
 	return false
 }
 
+// dalfoxKnownEventHandlerAttrs is the standard HTML event-handler
+// content attribute names — the global on* attributes browsers
+// actually compile as event handlers (WHATWG HTML event-handler
+// content attributes; the SVG animation/zoom handlers onbegin/onend/
+// onrepeat/onzoom are included). Browsers never compile other on*
+// names (onfoo, one, …), so the PR-B handler promotion requires a
+// name in this set; a whitelist miss stays candidate-only, which is
+// a safe recall loss (newer/unknown handler names simply never
+// confirm here). curAttr comes from an already-lowercased prefix in
+// the classifier pipeline, but the lookup lowercases defensively so
+// ONCLICK in source still matches.
+var dalfoxKnownEventHandlerAttrs = map[string]bool{
+	"onclick": true, "ondblclick": true, "onmousedown": true, "onmouseup": true,
+	"onmouseover": true, "onmousemove": true, "onmouseout": true, "onmouseenter": true,
+	"onmouseleave": true, "onauxclick": true, "oncontextmenu": true, "onwheel": true,
+	"onkeydown": true, "onkeyup": true, "onkeypress": true, "onfocus": true,
+	"onblur": true, "onfocusin": true, "onfocusout": true, "oninput": true,
+	"onchange": true, "onsubmit": true, "onreset": true, "onselect": true,
+	"oninvalid": true, "onsearch": true, "onformdata": true, "onbeforeinput": true,
+	"onscroll": true, "ondrag": true, "ondragstart": true, "ondragend": true,
+	"ondragenter": true, "ondragover": true, "ondragleave": true, "ondrop": true,
+	"oncopy": true, "oncut": true, "onpaste": true, "onload": true,
+	"onunload": true, "onerror": true, "onabort": true, "oncanplay": true,
+	"oncanplaythrough": true, "ondurationchange": true, "onemptied": true, "onended": true,
+	"onloadeddata": true, "onloadedmetadata": true, "onloadstart": true, "onpause": true,
+	"onplay": true, "onplaying": true, "onprogress": true, "onratechange": true,
+	"onseeked": true, "onseeking": true, "onstalled": true, "onsuspend": true,
+	"ontimeupdate": true, "onvolumechange": true, "onwaiting": true, "onopen": true,
+	"ontoggle": true, "onclose": true, "oncancel": true, "onpointerdown": true,
+	"onpointerup": true, "onpointermove": true, "onpointerenter": true, "onpointerleave": true,
+	"onpointercancel": true, "onpointerover": true, "onpointerout": true, "ongotpointercapture": true,
+	"onlostpointercapture": true, "ontouchstart": true, "ontouchend": true, "ontouchmove": true,
+	"ontouchcancel": true, "onanimationstart": true, "onanimationend": true, "onanimationiteration": true,
+	"onanimationcancel": true, "ontransitionstart": true, "ontransitionrun": true, "ontransitionend": true,
+	"ontransitioncancel": true, "onbegin": true, "onend": true, "onrepeat": true,
+	"onzoom": true,
+}
+
+func dalfoxIsKnownEventHandlerAttr(attr string) bool {
+	return dalfoxKnownEventHandlerAttrs[strings.ToLower(attr)]
+}
+
 // dalfoxInTagContext classifies a marker inside an unterminated tag.
 func dalfoxInTagContext(tag dalfoxTagParse) string {
 	if tag.curAttr == "" {
@@ -885,6 +967,19 @@ func dalfoxInTagContext(tag dalfoxTagParse) string {
 		// and handlers on script/RCDATA/raw-text opening tags stay
 		// candidate-only. Everything else (JS code position,
 		// unquoted values) keeps the retained candidate kind.
+		//
+		// The promotion gate additionally requires a COMPILING
+		// attribute (fix round): a start tag (!tag.closing — end-tag
+		// attributes are ignored by browsers), the first occurrence
+		// of the attribute name in this tag (!tag.curDuplicate —
+		// duplicate attributes are dropped, first wins), and a
+		// known event-handler name (dalfoxIsKnownEventHandlerAttrs
+		// — arbitrary on* names like onfoo/one never compile). The
+		// generic attribute-* contexts below are deliberately NOT
+		// gated this way (their breakout probes execute even from
+		// end-tag/duplicate positions in the reflection model);
+		// the JS-only handler family has no breakout probe, so
+		// only genuinely compiled handlers may confirm.
 		if tag.name == "template" {
 			return dalfoxCtxTemplate
 		}
@@ -894,7 +989,8 @@ func dalfoxInTagContext(tag dalfoxTagParse) string {
 		if tag.name == "frameset" {
 			return dalfoxCtxFrameset
 		}
-		if (tag.curQuote == '"' || tag.curQuote == '\'') &&
+		if !tag.closing && !tag.curDuplicate && dalfoxIsKnownEventHandlerAttr(attr) &&
+			(tag.curQuote == '"' || tag.curQuote == '\'') &&
 			tag.name != "script" && !dalfoxIsRCDATA(tag.name) && !dalfoxIsRawText(tag.name) {
 			if jsq := scanJSStringQuote(tag.curValue); jsq != 0 {
 				return dalfoxJSEventStringContextForQuote(jsq)
@@ -1032,8 +1128,21 @@ func classifyDalfoxReflectionContext(bodyLower, markerLower string) string {
 					// exit) keeps the retained candidate kind.
 					// Container ancestors never reach this branch:
 					// template/select/frameset scans win earlier.
+					// A marker still inside a JS comment (unterminated
+					// block comment, or a // comment reaching the
+					// marker on its line) is inert text — the code
+					// probes would reflect inside the comment and
+					// never execute — so in-comment reflections keep
+					// the retained candidate kind regardless of the
+					// quote scan. (JS-string subkinds require jsq!=0,
+					// which the scanner only reports outside comments,
+					// so they are unaffected.)
 					if inDoubleEscaped && newlineAfterComment {
-						if jsq := scanJSStringQuote(before[contentStart:]); jsq != 0 {
+						jsq, inComment := scanJSStringQuoteEx(before[contentStart:])
+						if inComment {
+							return dalfoxCtxScriptDoubleEscaped
+						}
+						if jsq != 0 {
 							return dalfoxScriptDoubleJSContextForQuote(jsq)
 						}
 						return dalfoxCtxScriptDoubleCode
@@ -1173,14 +1282,19 @@ func dalfoxJSTemplates(q, jsCtx string) []dalfoxProbeTemplate {
 // attribute) and inside double-escaped script content (a
 // "</script>" probe there only drops back to escaped state — the
 // following markup is inert script text). Every payload starts
-// with the inner JS string quote, executes as JS once that string
-// is closed (statement/comma-sequence breakout commented to line
-// end, which also comments any trailing handler/script text on
-// the line), and counts only in the promoted subkind itself.
+// with the inner JS string quote and counts only in the promoted
+// subkind itself. The primary/variant are statement breakouts
+// commented to line end (which also comments any trailing
+// handler/script text on the line); the second is an
+// expression-valid breakout (q-alert(1)-qTOKEN…) that stays inside
+// the surrounding expression — valid as a call argument
+// (show(”-alert(1)-'…')) and as a statement-initializer value
+// alike, where a statement breakout after a nested call argument
+// would leave outer parentheses unclosed and SyntaxError.
 func dalfoxJSOnlyTemplates(q, jsCtx string) []dalfoxProbeTemplate {
 	return []dalfoxProbeTemplate{
 		{"primary", "js-string-breakout", q + ";alert(1);//TOKEN", []string{jsCtx}},
-		{"second", "js-string-comma-breakout", q + ";alert(1),alert(1);//TOKEN", []string{jsCtx}},
+		{"second", "js-string-expression-breakout", q + "-alert(1)-" + q + "TOKEN", []string{jsCtx}},
 		{"variant", "js-string-space", q + " ; alert(1) ; //TOKEN", []string{jsCtx}},
 	}
 }

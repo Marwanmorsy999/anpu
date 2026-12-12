@@ -1,6 +1,6 @@
 # Request-budget coverage map (as of v0.5.11)
 
-Generated offline; generator script not committed.
+Generated offline; generator script not committed. Re-verified 2026-12-13 against `cmd/anpu/pipeline_stages.go` at `b7c37be` (post-#146): all 43 declared caps unchanged.
 
 **Method**: stages from `cmd/anpu/pipeline_stages.go` `Stage.Budget`; parity status from `*_parity_test.go` files next to each scanner (httptest + Ledger.Count == hits invariant).
 

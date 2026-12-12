@@ -1927,3 +1927,40 @@ sinks stay candidates, and all PR-A fabrication-farm suites pass
 (promoted families reuse the same-size probe matrices: at most
 baseline + 4 probes + control per parameter, Dalfox worst case
 still ≤180).
+
+## Self-audit addendum (2026-12-13) — PR-B corrections, P0 quarantine
+
+Append-only addendum; no prior section is altered. Full evidence is in
+[`docs/research/self-audit-field-research-2026-12-13.md`](research/self-audit-field-research-2026-12-13.md).
+
+- **In-comment double-escape gate (correction to the PR-B addendum
+  above).** The PR-B addendum lists the double-escape promotion gates
+  as double-escaped state + newline after `<!--` + JS-typed script in
+  plain body context. The fix round additionally excludes markers
+  inside a JS comment reaching the marker (unterminated block comment
+  or same-line `//` comment): those stay candidate-only
+  (`script-double-escaped`). The PR-B addendum above predates that
+  gate and does not mention it; this addendum supersedes it on this
+  point only.
+- **P0 quarantine — event-handler element×event mismatch.** The PR-B
+  handler gate checks handler-*name* membership in a known-name set,
+  first-occurrence, quoted, start-tag — it does not check that the
+  named event can ever fire on the reflected element. Pairs such as
+  `onbegin` on a `<button>` (a `SVGAnimationElement` event) or
+  `onload` on a `<div>` therefore classify confirmable today although
+  a browser would not execute the reflected JS there. That subcase is
+  quarantined as P0 in the research doc (top backlog row); no code
+  change is made in this docs round, and this addendum records the
+  current behavior accurately. Global handlers on elements that fire
+  them (e.g. `onclick` on a button) are unaffected by the quarantine.
+- **Scope-comparison digest superseded (historical note).** The
+  2026-12-11 scope-equivalent section quotes fixture digest
+  `fbfeb3a79004…` for `tests/bench/ground-truth.yml` at that
+  measurement. The file changed afterwards (backup-zip re-gate
+  counters, #143) without changing the 25 signals; its current sha256
+  prefix is `b03c03443e42`, matching the gated provenance in
+  [`benchmark.md`](benchmark.md). The earlier digest remains the
+  correct provenance for that dated run and is not rewritten.
+- **Trap-6 flip stands** exactly as described in the PR-B addendum
+  above and in the fabrication-farm test (entity-encoded handler
+  sink: candidate → no finding, never confirmed).

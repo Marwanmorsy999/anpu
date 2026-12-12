@@ -160,20 +160,44 @@ func TestDalfoxFarmFakeCloseTrapsStayCandidate(t *testing.T) {
 }
 
 // Trap 6: event-handler JS-string sink (onclick="show('...')") that
-// entity-encodes quotes before reflecting. The js-event-attribute
-// context is candidate-only by contract (browsers entity-decode
-// handler values, so no encoded control can neutralise there), so
-// this stays exactly one Medium/Medium candidate — the pre-PR-B
-// baseline a future event-handler confirmation would have to flip
-// deliberately. Expected tier: one Medium/Medium candidate.
-func TestDalfoxFarmEventHandlerEncodedQuotesStaysCandidate(t *testing.T) {
+// entity-encodes quotes before reflecting. PR-B deliberate flip
+// (candidate → no finding): pre-PR-B the js-event-attribute context
+// was candidate-only and the fallback probe emitted one candidate.
+// PR-B promotes this shape to the confirmable js-event-string-single
+// subkind, whose probes all carry the inner JS quote raw; the
+// entity-encoded sink reflects none of them raw (raw-reflection
+// counting is untouched), so the confirmable path yields no finding
+// — exactly like the encoded attribute/JS-string sinks in Trap 1.
+// Still never confirmed. Expected tier: no finding.
+func TestDalfoxFarmEventHandlerEncodedQuotesNoFinding(t *testing.T) {
 	encodeQuotes := func(v string) string {
 		r := strings.NewReplacer(`"`, "&quot;", "'", "&#39;")
 		return r.Replace(v)
 	}
 	srv := httptest.NewServer(reflectiveHandler(encodeQuotes))
 	defer srv.Close()
-	assertFarmExactlyOneCandidate(t, runDalfoxEmbedded(t, srv.URL, "/event-handler?q=anpu"))
+	assertFarmNoFindings(t, runDalfoxEmbedded(t, srv.URL, "/event-handler?q=anpu"))
+}
+
+// Trap 8 (PR-B): event-handler JS-string sink that backslash-escapes
+// quotes before reflecting (the JS-correct encoding for this
+// context). The breakout probes reflect textually (their quote is
+// preceded by the sink's escape backslash, so in JS parsing they
+// stay inside the string), and the JS-escaped control — the sink's
+// backslash plus the control's own make an even count before the
+// quote — reads as a raw breakout, so the control fails. Expected
+// tier: exactly one Medium/Medium candidate, never confirmed.
+func TestDalfoxFarmEventHandlerJSEscapedQuotesStaysCandidate(t *testing.T) {
+	escapeQuotes := func(v string) string {
+		r := strings.NewReplacer(`"`, `\"`, "'", `\'`)
+		return r.Replace(v)
+	}
+	srv := httptest.NewServer(reflectiveHandler(escapeQuotes))
+	defer srv.Close()
+	f := assertFarmExactlyOneCandidate(t, runDalfoxEmbedded(t, srv.URL, "/event-handler?q=anpu"))
+	if !strings.Contains(f.Evidence.Observed, "control") || !strings.Contains(f.Evidence.Observed, "reflected a probe payload raw") {
+		t.Fatalf("candidate evidence must record the failed JS-escaped control, got %q", f.Evidence.Observed)
+	}
 }
 
 // Trap 7: marker reflected only inside a double-quoted generic

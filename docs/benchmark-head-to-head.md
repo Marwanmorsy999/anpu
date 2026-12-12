@@ -1866,3 +1866,64 @@ the update is:
   date); later template releases are unmeasured. The on-disk tarball was quarantined by
   Windows Defender after hashing (see Method); provenance rests on
   the recorded sha256/size over two identical in-memory downloads.
+
+## PR-B addendum (2026-12-13) — browser-executed context promotion
+
+Append-only addendum; no prior section is altered. Two previously
+candidate-only Dalfox embedded-fallback contexts now confirm in the
+narrow subcases where a browser actually executes the reflected
+content as JavaScript:
+
+- **Event-handler JS strings** (`js-event-string-{double,single,
+  backtick}`): a JS string literal inside a double- or single-quoted
+  `on*` attribute value on an ordinary element, inner quote tracked
+  against the attribute value. Interaction-required handlers are
+  confirmable, consistent with the pre-existing navigational-URL
+  `javascript:` precedent. JS code directly in the handler,
+  unquoted handler values, handler name/tag positions, handlers on
+  template/select/frameset/script/RCDATA/raw-text opening tags, and
+  truncated reflections stay candidate-only. Because browsers
+  entity-decode handler attribute values before compiling them, the
+  generic entity-encoded control cannot neutralize there; this
+  family uses a backslash-escaped-quote variant of the primary
+  payload instead (it stays inside the JS string under JS parsing
+  regardless of entity decoding), with a backslash-parity-aware
+  clean check — a JS-escaping sink therefore fails the control and
+  stays a candidate (new fabrication-farm trap). Raw-reflection
+  counting is untouched: entity-encoded-only handler sinks produce
+  no raw probe signals (farm trap 6 flips from one candidate to no
+  finding under the now-confirmable path, deliberate and documented
+  in that test; still never confirmed).
+- **Double-escaped script JS positions**
+  (`script-double-escaped-js-{double,single,backtick}`,
+  `script-double-escaped-code`): only when the marker is still in
+  script-data double-escaped state, a newline follows the `<!--`
+  opener, the script is JS-typed in plain body context (container
+  ancestors keep winning), and marker offset ≤400. Basis: WHATWG
+  HTML tokenizer script-data states (data/escaped/double-escaped
+  transitions, `</script>` in double-escaped only de-escapes, `-->`
+  exits to data) plus ECMAScript Annex B HTML-like comments
+  (`<!--` is a single-line JS comment, so same-line content does
+  not execute; script text executes as JS on element close
+  regardless of escape state). Markup-position, same-line,
+  post-drop/post-exit, non-JS-type, and container-wrapped
+  double-escape shapes stay candidate-only, and the genuine-close
+  element classification is unchanged. Promoted probes are JS-only
+  breakouts; markup/script-breakout probes are unsound there.
+
+**Bench unchanged, explicitly:** no `tests/bench/*` fixture or
+ground-truth entry uses an event-handler JS-string or a
+double-escaped script context (the four XSS signals use element,
+attribute, plain JS-string in `<script>`, and navigational-URL
+contexts, whose families and classification paths are untouched), so
+bench verdicts are unchanged by construction; CI's
+`Benchmark --check` remains the guard. Sink-suite evidence is the
+embedded test suite instead: `/event-handler` moved from the
+candidate-only suite to the confirmed suite, new double-escape
+after-newline JS-string/code sinks confirm while same-line and
+template-wrapped variants stay candidates, handler code/unquoted
+sinks stay candidates, and all PR-A fabrication-farm suites pass
+(with the trap-6 deliberate flip above). Request budget is unchanged
+(promoted families reuse the same-size probe matrices: at most
+baseline + 4 probes + control per parameter, Dalfox worst case
+still ≤180).

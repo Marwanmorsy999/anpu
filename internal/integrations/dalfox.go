@@ -301,12 +301,14 @@ func (r *dalfoxEmbeddedRunner) corroborate(makeURL func(value string) string, ba
 		bodyLower := strings.ToLower(string(resp.Body))
 		controlClean = true
 		for _, p := range reflected {
-			if strings.Contains(bodyLower, p.detect) {
+			if dalfoxControlReflectedRaw(bodyLower, baselineContext, p) {
 				controlClean = false
 				break
 			}
 		}
-		if dalfoxControlIsInert(baselineContext, primary) {
+		if dalfoxIsJSEventStringContext(baselineContext) {
+			controlDesc = "JS-escaped control did not reflect any probe payload as an unescaped JS-string breakout"
+		} else if dalfoxControlIsInert(baselineContext, primary) {
 			controlDesc = "inert control did not reflect any probe payload executably"
 		} else {
 			controlDesc = "encoded control did not reflect any probe payload raw"

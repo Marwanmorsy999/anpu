@@ -82,7 +82,21 @@
 //     the tag (duplicates are dropped, first wins), on a start tag
 //     (end-tag attributes are ignored). Events need interaction
 //     (a click), like the navigational-URL javascript: precedent,
-//     which is also confirmable.
+//     which is also confirmable. PR-C element×event gate (P0-1
+//     fix): the whitelist splits into GLOBAL handlers, which
+//     dispatch on (effectively) all HTML elements and confirm
+//     exactly as before (the bulk of the whitelist — onclick,
+//     onerror, onmouseover, onload, media events, etc.; existing
+//     contract retained), and ELEMENT-SCOPED handlers
+//     (dalfoxScopedHandlerElements), which confirm ONLY on an
+//     element that can dispatch that event. A scoped handler on
+//     any other element keeps the retained candidate kind
+//     (dalfoxCtxJSEvent) — never silent, never no-finding (explicit
+//     ruling: do not repeat the candidate→no-finding pattern). Other
+//     interface-specific handlers (media/form-associated events and
+//     the onload/onerror class) stay name-only/global in this PR:
+//     that is a deliberate accepted residual, documented here and in
+//     docs/scanners.md, not a silent extension of the scoped set.
 //   - script-double-escaped-js-{double,single,backtick} and
 //     script-double-escaped-code (PR-B): inside a JS-typed <script>
 //     in plain body context (template/select/frameset ancestors win
@@ -141,8 +155,11 @@
 //     handler (onclick="MARKER"), unquoted handler values, handler
 //     attribute-name/tag positions, handlers on
 //     template/select/frameset/script/RCDATA/raw-text opening tags,
-//     and non-compiling attributes (end-tag, duplicate, or
-//     unknown on* names — browsers never run those).
+//     non-compiling attributes (end-tag, duplicate, unknown on*
+//     names — browsers never run those), and element-scoped
+//     handlers on a non-matching element (PR-C/P0-1: e.g. onbegin
+//     on a <button> — the event never dispatches there; retained
+//     candidate, never silent).
 //     Browsers entity-decode handler attribute values before running
 //     them, so an entity-encoded control does not neutralize there
 //     (the promoted subkinds use the JS-escaped control instead —
@@ -910,14 +927,29 @@ func dalfoxNavigationalURLPair(tag, attr string) bool {
 // dalfoxKnownEventHandlerAttrs is the standard HTML event-handler
 // content attribute names — the global on* attributes browsers
 // actually compile as event handlers (WHATWG HTML event-handler
-// content attributes; the SVG animation/zoom handlers onbegin/onend/
-// onrepeat/onzoom are included). Browsers never compile other on*
-// names (onfoo, one, …), so the PR-B handler promotion requires a
-// name in this set; a whitelist miss stays candidate-only, which is
-// a safe recall loss (newer/unknown handler names simply never
-// confirm here). curAttr comes from an already-lowercased prefix in
-// the classifier pipeline, but the lookup lowercases defensively so
-// ONCLICK in source still matches.
+// content attributes). The SVG animation/zoom handlers
+// onbegin/onend/onrepeat/onzoom are included here for name
+// membership, but PR-C splits them out as element-scoped (see
+// dalfoxScopedHandlerElements): name membership alone is NOT
+// sufficient for those — the promotion gate also requires the
+// reflected element to be one that dispatches the event (P0-1).
+// Every other name in this set keeps the pre-PR-C global contract:
+// it confirms on an ordinary element exactly as before, including
+// handlers that are interface-specific in a fuller model (media
+// events, form-associated events, the onload/onerror class). That
+// remaining name-only surface is the documented accepted residual
+// of PR-C — extending the scoped set beyond the evidence-backed
+// minimum requires fetched per-handler evidence and is not done
+// here (only the scoped map below changes behavior; wrong-element
+// scoped handlers degrade CONFIRMED→candidate, never to silent).
+//
+// Browsers never compile other on* names (onfoo, one, …), so the
+// PR-B handler promotion requires a name in this set; a whitelist
+// miss stays candidate-only, which is a safe recall loss
+// (newer/unknown handler names simply never confirm here).
+// curAttr comes from an already-lowercased prefix in the classifier
+// pipeline, but the lookup lowercases defensively so ONCLICK in
+// source still matches.
 var dalfoxKnownEventHandlerAttrs = map[string]bool{
 	"onclick": true, "ondblclick": true, "onmousedown": true, "onmouseup": true,
 	"onmouseover": true, "onmousemove": true, "onmouseout": true, "onmouseenter": true,
@@ -949,6 +981,66 @@ func dalfoxIsKnownEventHandlerAttr(attr string) bool {
 	return dalfoxKnownEventHandlerAttrs[strings.ToLower(attr)]
 }
 
+// dalfoxScopedHandlerElements is the PR-C (P0-1) element-scoped
+// subset of dalfoxKnownEventHandlerAttrs: handler name → the only
+// (lowercased) tag names on which that event ever dispatches. The
+// promotion gate requires known-name AND (not scoped OR tag ∈
+// allowed); a scoped handler on any other element keeps the
+// retained candidate kind dalfoxCtxJSEvent (never silent).
+//
+// Evidence (fetched 2026-12-13 for this PR):
+//   - onbegin/onend/onrepeat: MDN SVGAnimationElement defines
+//     beginEvent/endEvent/repeatEvent as events "of the
+//     SVGAnimationElement interface" with onbegin/onend/onrepeat
+//     handler properties (https://developer.mozilla.org/en-US/docs/Web/API/SVGAnimationElement/beginEvent_event,
+//     .../endEvent_event, .../repeatEvent_event), and
+//     SVGAnimationElement "is the base interface for ... :
+//     SVGAnimateElement, SVGSetElement, SVGAnimateMotionElement
+//     and SVGAnimateTransformElement"
+//     (https://developer.mozilla.org/en-US/docs/Web/API/SVGAnimationElement).
+//     SVG 2 §15.8.1/§15.2.1: animation event attributes "can be
+//     specified on the animation elements" and "have no effect on
+//     other elements" (https://w3c.github.io/svgwg/svg2-draft/interact.html).
+//     Allowed tags (classifier input is body-lowercased, so camelCase
+//     tags match lowercased): animate, animatemotion,
+//     animatetransform, set.
+//   - onzoom: SVG 1.1 §16.2 SVGZoom row: "only applicable to
+//     outermost svg elements ... The target of the event is the
+//     'svg' element", tied to SVGSVGElement.currentScale
+//     (https://www.w3.org/TR/SVG11/interact.html). MDN has no
+//     SVGSVGElement zoom_event page (404 on fetch) and the
+//     SVGSVGElement page lists no onzoom handler, so scoping rests
+//     on that spec text: svg root only.
+//
+// No other whitelist handler is scoped here (see the accepted
+// residual note on dalfoxKnownEventHandlerAttrs).
+var dalfoxScopedHandlerElements = map[string][]string{
+	"onbegin":  {"animate", "animatemotion", "animatetransform", "set"},
+	"onend":    {"animate", "animatemotion", "animatetransform", "set"},
+	"onrepeat": {"animate", "animatemotion", "animatetransform", "set"},
+	"onzoom":   {"svg"},
+}
+
+// dalfoxHandlerAllowedOnElement reports whether a known handler
+// (attr) may dispatch on tag: global handlers (not in the scoped
+// map) are allowed on any element; scoped handlers only on their
+// listed tags. Both inputs are lowercased defensively — the
+// classifier already lowercases the prefix, but direct callers
+// must not depend on that.
+func dalfoxHandlerAllowedOnElement(tag, attr string) bool {
+	allowed, scoped := dalfoxScopedHandlerElements[strings.ToLower(attr)]
+	if !scoped {
+		return true
+	}
+	tag = strings.ToLower(tag)
+	for _, t := range allowed {
+		if tag == t {
+			return true
+		}
+	}
+	return false
+}
+
 // dalfoxInTagContext classifies a marker inside an unterminated tag.
 func dalfoxInTagContext(tag dalfoxTagParse) string {
 	if tag.curAttr == "" {
@@ -974,8 +1066,13 @@ func dalfoxInTagContext(tag dalfoxTagParse) string {
 		// of the attribute name in this tag (!tag.curDuplicate —
 		// duplicate attributes are dropped, first wins), and a
 		// known event-handler name (dalfoxIsKnownEventHandlerAttrs
-		// — arbitrary on* names like onfoo/one never compile). The
-		// generic attribute-* contexts below are deliberately NOT
+		// — arbitrary on* names like onfoo/one never compile), and
+		// (PR-C/P0-1) element×event dispatchability: a scoped
+		// handler (dalfoxScopedHandlerElements, e.g. onbegin) only
+		// promotes on a tag that dispatches it; on any other tag it
+		// falls through to the retained candidate kind below —
+		// candidate, never silent. Global handlers are unaffected.
+		// The generic attribute-* contexts below are deliberately NOT
 		// gated this way (their breakout probes execute even from
 		// end-tag/duplicate positions in the reflection model);
 		// the JS-only handler family has no breakout probe, so
@@ -990,6 +1087,7 @@ func dalfoxInTagContext(tag dalfoxTagParse) string {
 			return dalfoxCtxFrameset
 		}
 		if !tag.closing && !tag.curDuplicate && dalfoxIsKnownEventHandlerAttr(attr) &&
+			dalfoxHandlerAllowedOnElement(tag.name, attr) &&
 			(tag.curQuote == '"' || tag.curQuote == '\'') &&
 			tag.name != "script" && !dalfoxIsRCDATA(tag.name) && !dalfoxIsRawText(tag.name) {
 			if jsq := scanJSStringQuote(tag.curValue); jsq != 0 {

@@ -1964,3 +1964,64 @@ Append-only addendum; no prior section is altered. Full evidence is in
 - **Trap-6 flip stands** exactly as described in the PR-B addendum
   above and in the fabrication-farm test (entity-encoded handler
   sink: candidate → no finding, never confirmed).
+
+## PR-C addendum (2026-12-13) — element×event gate for scoped handlers (P0-1 fix)
+
+Append-only addendum; no prior section is altered. This fixes the
+P0 quarantined in the self-audit addendum above (research doc
+`docs/research/self-audit-field-research-2026-12-13.md`, §X1): the
+Dalfox embedded-fallback event-handler promotion gate previously
+checked only that the handler *name* was known, never that the
+named event can dispatch on the reflected element, so e.g.
+`<button onbegin="show('…')">` confirmed High/High although
+`begin` (`beginEvent`) belongs to `SVGAnimationElement` and never
+fires on an HTML button.
+
+- **Fix summary.** The whitelist now splits into global handlers
+  (the bulk of the known set — `onclick`, `onerror`, `onmouseover`,
+  `onload`, media events, etc.), which confirm on ordinary elements
+  exactly as before, and element-scoped handlers
+  (`dalfoxScopedHandlerElements`), which confirm only on a
+  dispatching element and otherwise keep the retained candidate
+  kind (`js-event-attribute`, Medium/Medium) — never silent, never
+  no-finding. Scoped set: `onbegin`/`onend`/`onrepeat` →
+  `animate`, `animatemotion`, `animatetransform`, `set`
+  (`SVGAnimationElement` subclasses; MDN
+  `SVGAnimationElement`/begin/end/repeatEvent pages, and SVG 2
+  §15.2.1/§15.8.1: animation event attributes "have no effect on
+  other elements"); `onzoom` → `svg` only (SVG 1.1 §16.2 SVGZoom:
+  only applicable to outermost `svg` elements, target is the
+  `svg` element). No other handler is scoped in this PR:
+  media/form-associated handlers and the `onload`/`onerror` class
+  stay name-only global — a documented accepted residual (code
+  comment + `docs/scanners.md`), not silently extended. Tag
+  denylist precedence is unchanged (template/select/frameset/
+  script/RCDATA/raw-text opening tags stay candidate regardless),
+  and unknown `on*` names are unchanged (candidate).
+- **Tier flip (behavior change).** Wrong-element scoped-handler
+  reflections move CONFIRMED (High/High) → candidate
+  (Medium/Medium, retained `js-event-attribute` kind). Matching-
+  element scoped reflections and all global-handler reflections
+  are unchanged. Budget delta 0 (same probe families; the
+  wrong-element path reuses the existing candidate fallback).
+- **Traps.** Classification pins: `onbegin` on `<button>` →
+  `js-event-attribute`; `onbegin` on `<animate>` (bare;
+  `animatemotion`/`set` likewise) → `js-event-string-single`;
+  `onend`/`onrepeat` on `<button>` → candidate kind; `onzoom` on
+  `<div>` → candidate kind; `onzoom` on `<svg>` → promoted
+  `js-event-string-single`. HTTP sinks: `/event-handler-onbegin-button`
+  → exactly one Medium/Medium candidate, never confirmed;
+  `/event-handler-onbegin-animate`
+  (`<svg><animate onbegin="show('…')">`) → CONFIRMED High/High
+  corroborated (added to the confirmed-contexts suite);
+  `/event-handler-onzoom-div` → exactly one candidate. Regression:
+  `/event-handler` (`onclick` on a button) still CONFIRMED, `onfoo`
+  still candidate, and the PR-A fabrication-farm suites pass
+  unmodified.
+- **Bench unchanged, explicitly:** no `tests/bench/*` fixture or
+  ground-truth entry uses a scoped or wrong-element handler (the
+  four XSS signals use element, attribute, plain JS-string in
+  `<script>`, and navigational-URL contexts), so bench verdicts
+  are unchanged by construction; CI's `Benchmark --check` remains
+  the guard. Evidence for this fix is the embedded classification
+  pins and sink suites above, not a fixture signal.

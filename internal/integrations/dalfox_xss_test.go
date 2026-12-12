@@ -40,6 +40,19 @@ func TestClassifyDalfoxReflectionContext(t *testing.T) {
 		{"script-data-attr", `<html><script data-x="MARKERx">var q=1;</script></html>`, dalfoxCtxScriptData},
 		{"script-double-escape-content", `<html><body><script><!--<script></script><p>MARKERx</p></script></body></html>`, dalfoxCtxScriptDoubleEscaped},
 		{"script-double-escape-in-jsstring", `<html><body><script><!--<script>var q="MARKERx";</script></script></body></html>`, dalfoxCtxScriptDoubleEscaped},
+		// PR-B promoted subkinds: still double-escaped at the marker,
+		// a newline after the "<!--" opener (past the JS Annex B
+		// single-line comment), JS-type script, plain body context.
+		{"script-double-js-double-newline", "<html><body><script><!--<script>\nvar q=\"MARKERx\";</script></script></body></html>", dalfoxCtxScriptDoubleJSDouble},
+		{"script-double-js-single-newline", "<html><body><script><!--<script>\nvar q='MARKERx';</script></script></body></html>", dalfoxCtxScriptDoubleJSSingle},
+		{"script-double-js-backtick-newline", "<html><body><script><!--<script>\nvar q=`MARKERx`;</script></script></body></html>", dalfoxCtxScriptDoubleJSBacktick},
+		{"script-double-code-newline", "<html><body><script><!--<script>\nvar q=MARKERx;</script></script></body></html>", dalfoxCtxScriptDoubleCode},
+		{"script-double-code-sameline", `<html><body><script><!--<script>var q=MARKERx;</script></script></body></html>`, dalfoxCtxScriptDoubleEscaped},
+		{"script-double-markup-after-deescape-newline", "<html><body><script><!--<script>\n</script><p>MARKERx</p></script></body></html>", dalfoxCtxScriptDoubleEscaped},
+		{"script-double-js-nonjs-type-newline", "<html><body><script type=\"application/json\"><!--<script>\nvar q=\"MARKERx\";</script></script></body></html>", dalfoxCtxScriptData},
+		{"template-double-js-newline", "<html><body><template><script><!--<script>\nvar q=\"MARKERx\";</script></script></template></body></html>", dalfoxCtxTemplate},
+		{"select-double-js-newline", "<html><body><select><script><!--<script>\nvar q=\"MARKERx\";</script></script></select></body></html>", dalfoxCtxSelect},
+		{"frameset-double-js-newline", "<html><frameset><script><!--<script>\nvar q=\"MARKERx\";</script></script></frameset></html>", dalfoxCtxFrameset},
 		{"script-single-escape-closes", `<html><body><script><!--</script><p>MARKERx</p></body></html>`, dalfoxCtxElement},
 		{"script-double-escape-genuine-close", `<html><body><script><!--<script></script></script><p>MARKERx</p></body></html>`, dalfoxCtxElement},
 		{"scriptx-not-opener-single-escape", `<html><body><script><!--<scriptx></script><p>MARKERx</p></body></html>`, dalfoxCtxElement},
@@ -59,8 +72,17 @@ func TestClassifyDalfoxReflectionContext(t *testing.T) {
 		{"template-double-escape", `<html><body><template><script><!--<script></script><p>MARKERx</p></script></template></body></html>`, dalfoxCtxTemplate},
 		{"frameset-double-escape", `<html><frameset><script><!--<script></script><p>MARKERx</p></script></frameset></html>`, dalfoxCtxFrameset},
 		{"select-double-escape", `<html><body><select><script><!--<script></script><p>MARKERx</p></script></select></body></html>`, dalfoxCtxSelect},
-		{"event-inner-single", `<html><body><button onclick="show('MARKERx')">x</button></body></html>`, dalfoxCtxJSEvent},
+		// PR-B: a JS string inside a quoted handler attribute is
+		// confirmable (subkind by inner quote); code position,
+		// unquoted values, and handlers on inert opening tags stay
+		// the retained candidate kind (or the container kind).
+		{"event-inner-single", `<html><body><button onclick="show('MARKERx')">x</button></body></html>`, dalfoxCtxJSEventStrSingle},
+		{"event-inner-double", `<html><body><button onclick='show("MARKERx")'>x</button></body></html>`, dalfoxCtxJSEventStrDouble},
+		{"event-inner-backtick", "<html><body><button onclick=\"show(`MARKERx`)\">x</button></body></html>", dalfoxCtxJSEventStrBacktick},
 		{"event-code-double", `<html><body><button onclick="var q=MARKERx">x</button></body></html>`, dalfoxCtxJSEvent},
+		{"event-unquoted-jsstring", `<html><body><button onclick=show('MARKERx')>x</button></body></html>`, dalfoxCtxJSEvent},
+		{"event-on-template-tag", `<html><body><template onclick="show('MARKERx')"></template></body></html>`, dalfoxCtxTemplate},
+		{"event-on-select-tag", `<html><body><select onclick="show('MARKERx')"></select></body></html>`, dalfoxCtxSelect},
 		{"comment", `<html><!-- MARKERx --><p>hi</p></html>`, dalfoxCtxComment},
 		{"script-src-nonnav", `<html><head><script src="MARKERx"></script></head></html>`, dalfoxCtxURLNonNav},
 		{"title-rcdata", `<html><head><title>Results MARKERx</title></head></html>`, dalfoxCtxRCDATA},
@@ -202,6 +224,12 @@ func TestDalfoxCorroboratedMatrix(t *testing.T) {
 		{"script-data context", true, dalfoxCtxScriptData, 3, true, true, false},
 		{"url-nonnav context", true, dalfoxCtxURLNonNav, 3, true, true, false},
 		{"js-event context", true, dalfoxCtxJSEvent, 3, true, true, false},
+		{"js-event-string-double context", true, dalfoxCtxJSEventStrDouble, 2, true, true, true},
+		{"js-event-string-single context", true, dalfoxCtxJSEventStrSingle, 2, true, true, true},
+		{"js-event-string-backtick context", true, dalfoxCtxJSEventStrBacktick, 2, true, true, true},
+		{"script-double-js-double context", true, dalfoxCtxScriptDoubleJSDouble, 2, true, true, true},
+		{"script-double-js-single context", true, dalfoxCtxScriptDoubleJSSingle, 2, true, true, true},
+		{"script-double-code context", true, dalfoxCtxScriptDoubleCode, 2, true, true, true},
 		{"tag context", true, dalfoxCtxTag, 3, true, true, false},
 		{"template context", true, dalfoxCtxTemplate, 3, true, true, false},
 		{"select context", true, dalfoxCtxSelect, 3, true, true, false},
@@ -312,6 +340,81 @@ func TestDalfoxProbesForContextFamilies(t *testing.T) {
 	}
 }
 
+// TestDalfoxProbesForContextPromotedFamilies pins the PR-B probe
+// shapes: JS-only breakouts appropriate to the inner JS string
+// quote (no markup/script breakout — unsound inside a handler
+// attribute and in double-escaped script content), counting only
+// in the promoted subkind, plus the JS-escaped control and its
+// parity-aware clean check.
+func TestDalfoxProbesForContextPromotedFamilies(t *testing.T) {
+	tokenFor := func(role string) string { return "tok-" + role[:1] }
+	cases := []struct {
+		ctx        string
+		wantPfx    string
+		wantSecond string
+		wantLen    int
+	}{
+		{dalfoxCtxJSEventStrSingle, `';alert(1);//tok-p`, `';alert(1),alert(1);//tok-s`, 4},
+		{dalfoxCtxJSEventStrDouble, `";alert(1);//tok-p`, `";alert(1),alert(1);//tok-s`, 4},
+		{dalfoxCtxJSEventStrBacktick, "`;alert(1);//tok-p", "`;alert(1),alert(1);//tok-s", 4},
+		{dalfoxCtxScriptDoubleJSDouble, `";alert(1);//tok-p`, `";alert(1),alert(1);//tok-s`, 4},
+		{dalfoxCtxScriptDoubleJSSingle, `';alert(1);//tok-p`, `';alert(1),alert(1);//tok-s`, 4},
+		{dalfoxCtxScriptDoubleJSBacktick, "`;alert(1);//tok-p", "`;alert(1),alert(1);//tok-s", 4},
+		{dalfoxCtxScriptDoubleCode, ";alert(1);//tok-p", "\nalert(1);//tok-s", 3},
+	}
+	for _, c := range cases {
+		probes, ok := dalfoxProbesForContext(c.ctx, tokenFor)
+		if !ok {
+			t.Fatalf("%s: no probes", c.ctx)
+		}
+		if len(probes) != c.wantLen {
+			t.Fatalf("%s: want %d probes, got %d (%+v)", c.ctx, c.wantLen, len(probes), probes)
+		}
+		if probes[0].Payload != c.wantPfx || probes[1].Payload != c.wantSecond {
+			t.Errorf("%s: primary/second = %q / %q", c.ctx, probes[0].Payload, probes[1].Payload)
+		}
+		for _, p := range probes {
+			if strings.Contains(strings.ToLower(p.Payload), "</script>") || strings.Contains(strings.ToLower(p.Payload), "<svg") {
+				t.Errorf("%s: %s payload must be JS-only (no markup breakout): %q", c.ctx, p.Name, p.Payload)
+			}
+			if len(p.allowed) != 1 || p.allowed[0] != c.ctx {
+				t.Errorf("%s: %s must count only in its promoted subkind, got %v", c.ctx, p.Name, p.allowed)
+			}
+		}
+	}
+	// Handler control: backslash-escaped-quote variant of the
+	// primary (retaining the primary token), not entity-encoded.
+	probes, _ := dalfoxProbesForContext(dalfoxCtxJSEventStrSingle, tokenFor)
+	primary := probes[0]
+	ctlTokenFor := func(role string) string { return "tok-" + role }
+	if got := dalfoxControlValue(dalfoxCtxJSEventStrSingle, primary, ctlTokenFor); got != "\\"+primary.Payload {
+		t.Errorf("handler control must be backslash-escaped primary: got %q want %q", got, "\\"+primary.Payload)
+	}
+	if dalfoxControlIsInert(dalfoxCtxJSEventStrSingle, primary) {
+		t.Errorf("handler JS-escaped control must not report inert")
+	}
+	// Parity-aware clean check: one preceding backslash (the
+	// control's own escape on a raw sink) is inert; two (a
+	// JS-escaping sink adds its own) is a raw breakout.
+	rawBody := `<button onclick="show('\` + primary.detect + `')">`
+	escBody := `<button onclick="show('\\` + primary.detect + `')">`
+	if dalfoxControlReflectedRaw(rawBody, dalfoxCtxJSEventStrSingle, primary) {
+		t.Errorf("single-backslash (JS-escaped) control occurrence must be clean")
+	}
+	if !dalfoxControlReflectedRaw(escBody, dalfoxCtxJSEventStrSingle, primary) {
+		t.Errorf("double-backslash control occurrence (JS-escaping sink) must fail the control")
+	}
+	if !dalfoxControlReflectedRaw(rawBody, dalfoxCtxElement, primary) {
+		t.Errorf("generic contexts must keep plain substring control semantics")
+	}
+	// Double-escaped JS-string control stays the entity-encoded
+	// primary (script data is not entity-decoded by browsers).
+	dprobes, _ := dalfoxProbesForContext(dalfoxCtxScriptDoubleJSDouble, tokenFor)
+	if got := dalfoxControlValue(dalfoxCtxScriptDoubleJSDouble, dprobes[0], ctlTokenFor); !strings.HasPrefix(got, "&quot;;alert(1);") {
+		t.Errorf("double-escape JS control must be entity-encoded primary, got %q", got)
+	}
+}
+
 func TestDalfoxMaxTargetsProfiles(t *testing.T) {
 	if got := dalfoxMaxTargets(models.ProfileAdvanced, 0); got != 10 {
 		t.Errorf("advanced targets: got %d want 10", got)
@@ -375,6 +478,12 @@ func reflectiveHandler(transform func(string) string) http.HandlerFunc {
 			_, _ = w.Write([]byte(`<html><body><script type="application/json">{"q":"` + q + `"}</script></body></html>`))
 		case "/event-handler":
 			_, _ = w.Write([]byte(`<html><body><button onclick="show('` + q + `')">x</button></body></html>`))
+		case "/event-handler-single-attr":
+			_, _ = w.Write([]byte(`<html><body><button onclick='show("` + q + `")'>x</button></body></html>`))
+		case "/event-handler-code":
+			_, _ = w.Write([]byte(`<html><body><button onclick="` + q + `">x</button></body></html>`))
+		case "/event-handler-unquoted":
+			_, _ = w.Write([]byte(`<html><body><button onclick=show('` + q + `')>x</button></body></html>`))
 		case "/script-raw":
 			_, _ = w.Write([]byte(`<html><body><script>var q=` + q + `;</script></body></html>`))
 		case "/quoted-gt":
@@ -403,6 +512,14 @@ func reflectiveHandler(transform func(string) string) http.HandlerFunc {
 			_, _ = w.Write([]byte(`<html><frameset><frameset><frame></frameset>` + q + `</frameset></html>`))
 		case "/script-double-escape":
 			_, _ = w.Write([]byte(`<html><body><script><!--<script></script><p>` + q + `</p></script></body></html>`))
+		case "/script-double-js":
+			_, _ = w.Write([]byte("<html><body><script><!--<script>\nvar q=\"" + q + "\";</script></script></body></html>"))
+		case "/script-double-js-sameline":
+			_, _ = w.Write([]byte(`<html><body><script><!--<script>var q="` + q + `";</script></script></body></html>`))
+		case "/script-double-code":
+			_, _ = w.Write([]byte("<html><body><script><!--<script>\nvar q=" + q + ";</script></script></body></html>"))
+		case "/template-double-js-newline":
+			_, _ = w.Write([]byte("<html><body><template><script><!--<script>\nvar q=\"" + q + "\";</script></script></template></body></html>"))
 		case "/template-double-escape":
 			_, _ = w.Write([]byte(`<html><body><template><script><!--<script></script><p>` + q + `</p></script></template></body></html>`))
 		case "/frameset-double-escape":
@@ -460,7 +577,12 @@ func runDalfoxEmbedded(t *testing.T, srvURL, path string) []models.Finding {
 }
 
 func TestDalfoxEmbeddedConfirmedContexts(t *testing.T) {
-	for _, path := range []string{"/search?q=anpu", "/xss-attr?q=anpu", "/xss-js?q=anpu", "/xss-url?q=anpu"} {
+	// PR-B promotions join the confirmed suite: /event-handler
+	// (JS string in a quoted onclick — moved here from the
+	// candidate-only suite), its single-quoted-attribute variant,
+	// and double-escaped script JS-string/code positions after a
+	// newline past the "<!--" JS-comment line.
+	for _, path := range []string{"/search?q=anpu", "/xss-attr?q=anpu", "/xss-js?q=anpu", "/xss-url?q=anpu", "/event-handler?q=anpu", "/event-handler-single-attr?q=anpu", "/script-double-js?q=anpu", "/script-double-code?q=anpu"} {
 		t.Run(path, func(t *testing.T) {
 			srv := httptest.NewServer(reflectiveHandler(nil))
 			defer srv.Close()
@@ -549,7 +671,11 @@ func TestDalfoxEmbeddedCandidateOnlySinks(t *testing.T) {
 		"/img-src?q=anpu",
 		"/script-src?q=anpu",
 		"/script-json?q=anpu",
-		"/event-handler?q=anpu",
+		// PR-B retained candidates: handler JS code position and
+		// unquoted handler values never confirm (the JS-string
+		// handler shape moved to the confirmed suite above).
+		"/event-handler-code?q=anpu",
+		"/event-handler-unquoted?q=anpu",
 		"/long-title?q=anpu",
 		"/long-title-tag?q=anpu",
 		"/long-json?q=anpu",
@@ -561,6 +687,8 @@ func TestDalfoxEmbeddedCandidateOnlySinks(t *testing.T) {
 		"/long-attr-fake-body?q=anpu",
 		"/frameset-nested?q=anpu",
 		"/script-double-escape?q=anpu",
+		"/script-double-js-sameline?q=anpu",
+		"/template-double-js-newline?q=anpu",
 		"/template-double-escape?q=anpu",
 		"/frameset-double-escape?q=anpu",
 		"/script-double-pattr?q=anpu",

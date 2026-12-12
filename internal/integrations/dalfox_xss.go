@@ -19,9 +19,22 @@
 //     case/whitespace variant of the primary breakout, and the
 //     finding evidence records exactly which role:name probes counted.
 //  3. Control: an encoded/neutralized variant of the primary payload
-//     (HTML-entity encoded, or an inert marker/URL where the primary
-//     carries no markup to encode) was actually requested and its
-//     response does NOT contain any reflected probe payload raw.
+//     was actually requested and its response does NOT contain any
+//     reflected probe payload raw-as-executable. Per family: the
+//     HTML-entity encoded primary (or an inert marker/URL where the
+//     primary carries no markup to encode), except event-handler
+//     JS-string contexts (PR-B), where browsers entity-decode the
+//     handler attribute value before compiling it as JS (HTML
+//     attribute-value states decode character references before the
+//     event-handler content attribute is compiled), so an entity
+//     control would NOT neutralize there. Their control is the
+//     backslash-escaped-quote variant of the primary (e.g.
+//     \');alert(1);//…), which stays inside the JS string under JS
+//     parsing regardless of entity decoding; its clean check is
+//     parity-aware (a primary occurrence preceded by an odd number
+//     of backslashes is JS-escaped/inert, an even number is a raw
+//     breakout — so a JS-escaping sink, whose own backslash plus the
+//     control's makes an even count, fails the control).
 //
 // Anything weaker — a single reflected payload, a reflected baseline
 // with no probe, a missing/failed control, a candidate-only or
@@ -56,6 +69,33 @@
 //   - js-string-{double,single,backtick} and script (raw JS code):
 //     inside a <script> in-window whose type is absent/empty, a
 //     JavaScript MIME type, or module.
+//   - js-event-string-{double,single,backtick} (PR-B): inside a JS
+//     string literal within a double- or single-quoted event-handler
+//     attribute value (on*), on an ordinary element (not a
+//     template/select/frameset/script/RCDATA/raw-text opening tag —
+//     those keep their candidate kinds below), found by the in-tag
+//     scan; the inner JS string quote is tracked with
+//     scanJSStringQuote against the attribute value prefix. Events
+//     need interaction (a click), like the navigational-URL
+//     javascript: precedent, which is also confirmable.
+//   - script-double-escaped-js-{double,single,backtick} and
+//     script-double-escaped-code (PR-B): inside a JS-typed <script>
+//     in plain body context (template/select/frameset ancestors win
+//     earlier with their candidate kinds) where ALL hold: (i) the
+//     HTML tokenizer state at the marker is script-data
+//     double-escaped (WHATWG HTML §13.2.5 tokenizer states: script
+//     data --"<!--"--> script-data-escaped; escaped --"<script>"-->
+//     double-escaped; double-escaped --"</script>"--> back to
+//     escaped, NOT an element close; escaped --"</script>"--> emits
+//     the end tag; "-->" in escaped/double-escaped dash-dash states
+//     exits to script data), (ii) a newline occurs after the most
+//     recent "<!--" opener and before the marker — ECMAScript Annex B
+//     HTML-like comments make "<!--" a single-line JS comment, so
+//     content on that same line does not execute, while content after
+//     the newline does when the element closes (script text executes
+//     as JS on close regardless of escape state), and (iii) the
+//     marker is in a JS-string (per quote) or raw JS-code position
+//     (scanJSStringQuote on the script content prefix).
 //
 // CANDIDATE-ONLY contexts (a candidate finding is possible, a
 // confirmation never is — the sink position does not execute injected
@@ -67,23 +107,34 @@
 //   - script-data: inside a <script> whose type is present and not
 //     JavaScript (application/json, importmap, text/plain, …), or in
 //     the opening tag attributes of a <script>/RCDATA/raw-text element.
-//   - script-double-escaped: inside script content after the HTML
-//     script-data double-escape sequence (`<!--` then a nested
-//     `<script>` opener) was entered before the marker. In that
-//     state a `</script>` only drops back to single-escaped — the
-//     element does not close there — so apparent body content after
-//     it is still inert script text. Script closes are honoured
-//     only per the escape state machine (dalfoxFindScriptClose):
-//     single-escape `<!--</script>` closes; double-escape closes
-//     only at a `</script>` seen in data/escaped state.
+//   - script-double-escaped (retained candidate kind; only the
+//     PR-B subkinds above promote): every other position in script
+//     content after the HTML script-data double-escape sequence was
+//     entered — markup-position reflections (after a `</script>`
+//     drop back to escaped the following markup is still inert
+//     script text: a probe there only de-escapes, it does not
+//     execute), same-line-as-`<!--` reflections (JS Annex B
+//     single-line comment), markers no longer in double-escaped
+//     state (escaped after a drop, or data after a "-->" exit), and
+//     all template/select/frameset-wrapped variants (the container
+//     kinds win). Script closes are honoured only per the escape
+//     state machine (dalfoxFindScriptClose): single-escape
+//     `<!--</script>` closes; double-escape closes only at a
+//     `</script>` seen in data/escaped state.
 //   - url-attribute-nonnav: URL-bearing attributes outside the
 //     navigational allowlist (<img src>, <script src>, <link href>,
 //     <iframe src>, <video src>, <blockquote cite>, <object data>, …).
-//   - js-event-attribute: inside an event-handler attribute value
-//     (on*), whether in JS code or a JS string there. Browsers
-//     entity-decode handler attribute values before running them, so
-//     an entity-encoded control does not neutralize there, and the
-//     code-position primary carries no encodable markup at all.
+//   - js-event-attribute (retained candidate kind; only the PR-B
+//     JS-string subkinds above promote): every other position in an
+//     event-handler attribute value (on*) — JS code directly in the
+//     handler (onclick="MARKER"), unquoted handler values, handler
+//     attribute-name/tag positions, and handlers on
+//     template/select/frameset/script/RCDATA/raw-text opening tags.
+//     Browsers entity-decode handler attribute values before running
+//     them, so an entity-encoded control does not neutralize there
+//     (the promoted subkinds use the JS-escaped control instead —
+//     see control 3 above); the code-position primary carries no
+//     encodable markup at all.
 //   - template-content: inside <template>…</template> (nesting-aware)
 //     or in the <template> opening tag's attributes. Template
 //     contents are inert by the probe payloads that matter here.
@@ -96,9 +147,13 @@
 //     offset > 400 bytes — candidate-only without exception).
 //
 // Limits (documented, accepted): first marker occurrence only; no DOM
-// parsing, so SVG/MathML foreign content, CDATA, template literals
-// with ${} nesting, JS regex literals, and quotes inside JS
-// comments/regexes can misclassify *between* contexts; the design
+// parsing and no JS grammar validation beyond string-quote state, so
+// SVG/MathML foreign content, CDATA, template literals with ${}
+// nesting, JS regex literals, quotes/`<!--` sequences inside JS
+// strings/comments/regexes, and markup-looking text in a JS-code
+// position can misclassify *between* contexts (the PR-B double-escape
+// subkinds model JS position by scanJSStringQuote exactly as plain
+// script contexts already do); the design
 // rule that keeps that from fabricating confirmations is that every
 // confirmable result requires a fully scanned prefix (marker offset
 // ≤ 400 bytes) plus positive in-window evidence (a scanned
@@ -118,29 +173,40 @@ import (
 // Reflection contexts returned by classifyDalfoxReflectionContext.
 // Confirmable kinds are listed first; candidate-only kinds follow.
 const (
-	dalfoxCtxElement             = "element-content"
-	dalfoxCtxAttrDouble          = "attribute-double"
-	dalfoxCtxAttrSingle          = "attribute-single"
-	dalfoxCtxAttrUnquoted        = "attribute-unquoted"
-	dalfoxCtxURLDouble           = "url-attribute-double"
-	dalfoxCtxURLSingle           = "url-attribute-single"
-	dalfoxCtxURLUnquoted         = "url-attribute-unquoted"
-	dalfoxCtxJSDouble            = "js-string-double"
-	dalfoxCtxJSSingle            = "js-string-single"
-	dalfoxCtxJSBacktick          = "js-string-backtick"
-	dalfoxCtxScript              = "script"
-	dalfoxCtxRCDATA              = "rcdata"
-	dalfoxCtxRawText             = "rawtext"
-	dalfoxCtxScriptData          = "script-data"
-	dalfoxCtxScriptDoubleEscaped = "script-double-escaped"
-	dalfoxCtxURLNonNav           = "url-attribute-nonnav"
-	dalfoxCtxJSEvent             = "js-event-attribute"
-	dalfoxCtxTemplate            = "template-content"
-	dalfoxCtxSelect              = "select"
-	dalfoxCtxFrameset            = "frameset"
-	dalfoxCtxComment             = "html-comment"
-	dalfoxCtxTag                 = "tag"
-	dalfoxCtxUnknown             = "unknown"
+	dalfoxCtxElement      = "element-content"
+	dalfoxCtxAttrDouble   = "attribute-double"
+	dalfoxCtxAttrSingle   = "attribute-single"
+	dalfoxCtxAttrUnquoted = "attribute-unquoted"
+	dalfoxCtxURLDouble    = "url-attribute-double"
+	dalfoxCtxURLSingle    = "url-attribute-single"
+	dalfoxCtxURLUnquoted  = "url-attribute-unquoted"
+	dalfoxCtxJSDouble     = "js-string-double"
+	dalfoxCtxJSSingle     = "js-string-single"
+	dalfoxCtxJSBacktick   = "js-string-backtick"
+	dalfoxCtxScript       = "script"
+	// PR-B promoted subkinds: JS-string contexts inside quoted
+	// event-handler attributes (inner quote names the subkind).
+	dalfoxCtxJSEventStrDouble   = "js-event-string-double"
+	dalfoxCtxJSEventStrSingle   = "js-event-string-single"
+	dalfoxCtxJSEventStrBacktick = "js-event-string-backtick"
+	// PR-B promoted subkinds: JS-string/code positions inside
+	// double-escaped script content after the JS-comment line.
+	dalfoxCtxScriptDoubleJSDouble   = "script-double-escaped-js-double"
+	dalfoxCtxScriptDoubleJSSingle   = "script-double-escaped-js-single"
+	dalfoxCtxScriptDoubleJSBacktick = "script-double-escaped-js-backtick"
+	dalfoxCtxScriptDoubleCode       = "script-double-escaped-code"
+	dalfoxCtxRCDATA                 = "rcdata"
+	dalfoxCtxRawText                = "rawtext"
+	dalfoxCtxScriptData             = "script-data"
+	dalfoxCtxScriptDoubleEscaped    = "script-double-escaped"
+	dalfoxCtxURLNonNav              = "url-attribute-nonnav"
+	dalfoxCtxJSEvent                = "js-event-attribute"
+	dalfoxCtxTemplate               = "template-content"
+	dalfoxCtxSelect                 = "select"
+	dalfoxCtxFrameset               = "frameset"
+	dalfoxCtxComment                = "html-comment"
+	dalfoxCtxTag                    = "tag"
+	dalfoxCtxUnknown                = "unknown"
 )
 
 // dalfoxMaxParamsPerTarget bounds embedded-fallback parameters tested
@@ -168,16 +234,33 @@ func dalfoxCorroborated(baselineReflected bool, baselineContext string, distinct
 
 // dalfoxConfirmableContext reports whether a baseline context can ever
 // support a confirmed finding. Candidate-only kinds (RCDATA, raw
-// text, script data, non-navigational URL attributes, event-handler
-// JS, comments, tag position, unknown) return false: markup reflected
-// there is not executed by a browser as HTML/JS/URL in that position.
+// text, script data, retained script-double-escaped and
+// js-event-attribute, non-navigational URL attributes, comments, tag
+// position, unknown) return false: markup reflected there is not
+// executed by a browser as HTML/JS/URL in that position. The PR-B
+// subkinds (js-event-string-*, script-double-escaped-js-*/-code) are
+// confirmable: browsers execute them as JS (on interaction for
+// handlers, on script close for double-escaped content).
 func dalfoxConfirmableContext(ctx string) bool {
 	switch ctx {
 	case dalfoxCtxElement,
 		dalfoxCtxAttrDouble, dalfoxCtxAttrSingle, dalfoxCtxAttrUnquoted,
 		dalfoxCtxURLDouble, dalfoxCtxURLSingle, dalfoxCtxURLUnquoted,
 		dalfoxCtxJSDouble, dalfoxCtxJSSingle, dalfoxCtxJSBacktick,
-		dalfoxCtxScript:
+		dalfoxCtxScript,
+		dalfoxCtxJSEventStrDouble, dalfoxCtxJSEventStrSingle, dalfoxCtxJSEventStrBacktick,
+		dalfoxCtxScriptDoubleJSDouble, dalfoxCtxScriptDoubleJSSingle, dalfoxCtxScriptDoubleJSBacktick,
+		dalfoxCtxScriptDoubleCode:
+		return true
+	}
+	return false
+}
+
+// dalfoxIsJSEventStringContext reports whether ctx is a PR-B promoted
+// event-handler JS-string subkind (JS-escaped control family).
+func dalfoxIsJSEventStringContext(ctx string) bool {
+	switch ctx {
+	case dalfoxCtxJSEventStrDouble, dalfoxCtxJSEventStrSingle, dalfoxCtxJSEventStrBacktick:
 		return true
 	}
 	return false
@@ -230,6 +313,34 @@ func dalfoxJSContextForQuote(q byte) string {
 		return dalfoxCtxJSSingle
 	case '`':
 		return dalfoxCtxJSBacktick
+	}
+	return dalfoxCtxUnknown
+}
+
+// dalfoxJSEventStringContextForQuote maps an inner JS string quote
+// inside a quoted event-handler attribute value to its PR-B subkind.
+func dalfoxJSEventStringContextForQuote(q byte) string {
+	switch q {
+	case '"':
+		return dalfoxCtxJSEventStrDouble
+	case '\'':
+		return dalfoxCtxJSEventStrSingle
+	case '`':
+		return dalfoxCtxJSEventStrBacktick
+	}
+	return dalfoxCtxUnknown
+}
+
+// dalfoxScriptDoubleJSContextForQuote maps an inner JS string quote
+// inside double-escaped script content to its PR-B subkind.
+func dalfoxScriptDoubleJSContextForQuote(q byte) string {
+	switch q {
+	case '"':
+		return dalfoxCtxScriptDoubleJSDouble
+	case '\'':
+		return dalfoxCtxScriptDoubleJSSingle
+	case '`':
+		return dalfoxCtxScriptDoubleJSBacktick
 	}
 	return dalfoxCtxUnknown
 }
@@ -435,14 +546,17 @@ func dalfoxScriptTypeIsJS(attrs map[string]string) bool {
 // a="<script>" is escaped text whose <script> re-enters
 // double-escape. Transitions therefore advance past the name only
 // and continue char-by-char. Returns the genuine close tag's index,
-// or -1 when the prefix ends first (EOF), plus whether
-// double-escaped state was ever entered before the close/EOF —
-// sticky by design: once entered, in-script markers stay
-// candidate-only (deliberate conservative recall loss). Every
-// </script> search in this package goes through here;
-// dalfoxFindCloseTag is only for non-script elements, which have no
-// escape states.
-func dalfoxFindScriptClose(s string, contentStart int) (closePos int, doubleEscaped bool) {
+// or -1 when the prefix ends first (EOF), whether double-escaped
+// state was ever entered before the close/EOF (sticky: skipping
+// callers treat any double-escape entry conservatively), whether
+// the state at EOF is double-escaped, and whether a newline occurs
+// after the most recent "<!--" opener before EOF (the PR-B JS
+// Annex B gates: only double-escaped content past the
+// single-line-comment line executes as JS on script close — see
+// the file header). Every </script> search in this package goes
+// through here; dalfoxFindCloseTag is only for non-script
+// elements, which have no escape states.
+func dalfoxFindScriptClose(s string, contentStart int) (closePos int, doubleEscaped, inDoubleEscaped, newlineAfterComment bool) {
 	const (
 		stData = iota
 		stEscaped
@@ -454,6 +568,7 @@ func dalfoxFindScriptClose(s string, contentStart int) (closePos int, doubleEsca
 	// following '>' / "->" is treated as escaped text). Recall
 	// only; never a fabricated confirmation. Intentionally unfixed.
 	state := stData
+	lastCommentOpen := -1
 	tagAt := func(i int, prefix string) bool {
 		if !strings.HasPrefix(s[i:], prefix) {
 			return false
@@ -480,6 +595,7 @@ func dalfoxFindScriptClose(s string, contentStart int) (closePos int, doubleEsca
 			if state == stData {
 				state = stEscaped
 			}
+			lastCommentOpen = i
 			i += 4
 			continue
 		}
@@ -493,7 +609,7 @@ func dalfoxFindScriptClose(s string, contentStart int) (closePos int, doubleEsca
 				i += len("</script")
 				continue
 			}
-			return i, doubleEscaped
+			return i, doubleEscaped, false, false
 		}
 		if tagAt(i, "<script") && state != stData {
 			// No attribute parsing on start-tag transitions
@@ -505,7 +621,13 @@ func dalfoxFindScriptClose(s string, contentStart int) (closePos int, doubleEsca
 		}
 		i++
 	}
-	return -1, doubleEscaped
+	if lastCommentOpen >= 0 {
+		// HTML input preprocessing normalizes CR/CRLF to LF; accept
+		// either byte as the JS line terminator ending the Annex B
+		// single-line comment.
+		newlineAfterComment = strings.ContainsAny(s[lastCommentOpen+4:], "\n\r")
+	}
+	return -1, doubleEscaped, state == stDoubleEscaped, newlineAfterComment
 }
 
 // dalfoxFindCloseTag returns the index of a plausible "</name" close
@@ -555,7 +677,7 @@ func dalfoxSkipRawContent(before string, contentStart int, name string) (next in
 		// Genuine close only, per the escape state machine: a
 		// </script> seen while double-escaped does not end the
 		// element and must not expose container content early.
-		closePos, _ = dalfoxFindScriptClose(before, contentStart)
+		closePos, _, _, _ = dalfoxFindScriptClose(before, contentStart)
 	} else {
 		closePos = dalfoxFindCloseTag(before, contentStart, name)
 	}
@@ -752,10 +874,32 @@ func dalfoxInTagContext(tag dalfoxTagParse) string {
 	}
 	attr := tag.curAttr
 	if strings.HasPrefix(attr, "on") {
-		// Event-handler JS (code or inner string): candidate-only.
-		// Browsers entity-decode the attribute value before running
-		// it, so an entity-encoded control cannot neutralize, and
-		// the code-position primary carries no encodable markup.
+		// Event-handler JS. PR-B promotes ONLY a JS string literal
+		// inside a quoted handler value on an ordinary element:
+		// browsers entity-decode the attribute value before running
+		// it, so the promoted family uses the JS-escaped control
+		// (see dalfoxControlValue), and interaction-required
+		// handlers are confirmable like javascript: URLs.
+		// Container/opening-tag precedence is preserved: handlers
+		// on template/select/frameset keep those candidate kinds,
+		// and handlers on script/RCDATA/raw-text opening tags stay
+		// candidate-only. Everything else (JS code position,
+		// unquoted values) keeps the retained candidate kind.
+		if tag.name == "template" {
+			return dalfoxCtxTemplate
+		}
+		if tag.name == "select" {
+			return dalfoxCtxSelect
+		}
+		if tag.name == "frameset" {
+			return dalfoxCtxFrameset
+		}
+		if (tag.curQuote == '"' || tag.curQuote == '\'') &&
+			tag.name != "script" && !dalfoxIsRCDATA(tag.name) && !dalfoxIsRawText(tag.name) {
+			if jsq := scanJSStringQuote(tag.curValue); jsq != 0 {
+				return dalfoxJSEventStringContextForQuote(jsq)
+			}
+		}
 		return dalfoxCtxJSEvent
 	}
 	suffix := "unquoted"
@@ -867,15 +1011,33 @@ func classifyDalfoxReflectionContext(bodyLower, markerLower string) string {
 			i = next
 		case tag.name == "script":
 			contentStart := tag.end
-			closePos, doubleEscaped := dalfoxFindScriptClose(before, contentStart)
+			closePos, doubleEscaped, inDoubleEscaped, newlineAfterComment := dalfoxFindScriptClose(before, contentStart)
 			if closePos < 0 {
 				if !dalfoxScriptTypeIsJS(tag.attrs) {
 					return dalfoxCtxScriptData
 				}
 				if doubleEscaped {
-					// Double-escape entered before the marker:
-					// apparent closes were only state drops, the
-					// payload sits in (inert) script text.
+					// PR-B promotion gates (all required): the
+					// tokenizer state at the marker is still
+					// double-escaped, a newline follows the most
+					// recent "<!--" opener (past the JS Annex B
+					// single-line comment line), and the marker is
+					// in a JS-string or raw JS-code position. Script
+					// text executes as JS when the element closes
+					// regardless of escape state, so those
+					// positions execute; everything else in
+					// double-escaped-ever content (markup after a
+					// de-escaping </script>, same-line reflections,
+					// escaped/data states after a drop or "-->"
+					// exit) keeps the retained candidate kind.
+					// Container ancestors never reach this branch:
+					// template/select/frameset scans win earlier.
+					if inDoubleEscaped && newlineAfterComment {
+						if jsq := scanJSStringQuote(before[contentStart:]); jsq != 0 {
+							return dalfoxScriptDoubleJSContextForQuote(jsq)
+						}
+						return dalfoxCtxScriptDoubleCode
+					}
 					return dalfoxCtxScriptDoubleEscaped
 				}
 				if jsq := scanJSStringQuote(before[contentStart:]); jsq != 0 {
@@ -1004,6 +1166,38 @@ func dalfoxJSTemplates(q, jsCtx string) []dalfoxProbeTemplate {
 	}
 }
 
+// dalfoxJSOnlyTemplates is the PR-B JS-string breakout family for
+// contexts where a markup/script breakout is unsound: inside a
+// quoted event-handler attribute (there is no script element to
+// break out of, and payloads must not needlessly break the
+// attribute) and inside double-escaped script content (a
+// "</script>" probe there only drops back to escaped state — the
+// following markup is inert script text). Every payload starts
+// with the inner JS string quote, executes as JS once that string
+// is closed (statement/comma-sequence breakout commented to line
+// end, which also comments any trailing handler/script text on
+// the line), and counts only in the promoted subkind itself.
+func dalfoxJSOnlyTemplates(q, jsCtx string) []dalfoxProbeTemplate {
+	return []dalfoxProbeTemplate{
+		{"primary", "js-string-breakout", q + ";alert(1);//TOKEN", []string{jsCtx}},
+		{"second", "js-string-comma-breakout", q + ";alert(1),alert(1);//TOKEN", []string{jsCtx}},
+		{"variant", "js-string-space", q + " ; alert(1) ; //TOKEN", []string{jsCtx}},
+	}
+}
+
+// dalfoxScriptDoubleCodeTemplates is the PR-B raw-JS-code family
+// for double-escaped script content: JS-only payloads (the
+// script-raw family's script-breakout second/variant are unsound
+// there — see dalfoxJSOnlyTemplates), counting only in the
+// promoted code subkind.
+func dalfoxScriptDoubleCodeTemplates(ctx string) []dalfoxProbeTemplate {
+	return []dalfoxProbeTemplate{
+		{"primary", "code-alert", ";alert(1);//TOKEN", []string{ctx}},
+		{"second", "code-newline-alert", "\nalert(1);//TOKEN", []string{ctx}},
+		{"variant", "code-space", " ; alert(1) ; //TOKEN", []string{ctx}},
+	}
+}
+
 // dalfoxProbesForContext builds the probe matrix for a CONFIRMABLE
 // baseline context. tokenFor must return a distinct token per call.
 // Order is primary, second, variant, and — only when the primary
@@ -1032,6 +1226,20 @@ func dalfoxProbesForContext(ctx string, tokenFor func(role string) string) ([]da
 		templates = dalfoxJSTemplates("`", dalfoxCtxJSBacktick)
 	case dalfoxCtxScript:
 		templates = dalfoxTemplates["script-raw"]
+	case dalfoxCtxJSEventStrDouble:
+		templates = dalfoxJSOnlyTemplates(`"`, dalfoxCtxJSEventStrDouble)
+	case dalfoxCtxJSEventStrSingle:
+		templates = dalfoxJSOnlyTemplates(`'`, dalfoxCtxJSEventStrSingle)
+	case dalfoxCtxJSEventStrBacktick:
+		templates = dalfoxJSOnlyTemplates("`", dalfoxCtxJSEventStrBacktick)
+	case dalfoxCtxScriptDoubleJSDouble:
+		templates = dalfoxJSOnlyTemplates(`"`, dalfoxCtxScriptDoubleJSDouble)
+	case dalfoxCtxScriptDoubleJSSingle:
+		templates = dalfoxJSOnlyTemplates(`'`, dalfoxCtxScriptDoubleJSSingle)
+	case dalfoxCtxScriptDoubleJSBacktick:
+		templates = dalfoxJSOnlyTemplates("`", dalfoxCtxScriptDoubleJSBacktick)
+	case dalfoxCtxScriptDoubleCode:
+		templates = dalfoxScriptDoubleCodeTemplates(dalfoxCtxScriptDoubleCode)
 	default:
 		return nil, false
 	}
@@ -1081,13 +1289,26 @@ func dalfoxEntityEncode(payload string) string {
 // dalfoxControlValue builds the neutralized control for a context:
 // the HTML-entity encoded primary payload; an inert https URL for
 // URL-attribute contexts (scheme payloads carry no markup to encode);
-// or an inert marker token when the primary carries no encodable
-// markup at all (code-context probes such as ";alert(1);//…", whose
-// entity encoding would be byte-identical to the primary). Control
-// tokens stay distinct from probe tokens via tokenFor.
+// the backslash-escaped-quote variant of the primary for PR-B
+// event-handler JS-string contexts — browsers entity-decode handler
+// attribute values before compiling them as JS, so an entity-encoded
+// control would decode back to the raw breakout there, while a
+// backslash-escaped inner quote stays inside the JS string under JS
+// parsing regardless of entity decoding (primary payloads in this
+// family start with the inner JS string quote, so prefixing one
+// backslash escapes exactly that quote); or an inert marker token
+// when the primary carries no encodable markup at all (code-context
+// probes such as ";alert(1);//…", whose entity encoding would be
+// byte-identical to the primary). Control tokens stay distinct from
+// probe tokens via tokenFor, except the entity/JS-escaped forms,
+// which deliberately retain the primary token so a sink that
+// decodes/unescapes them back to the raw primary fails the control.
 func dalfoxControlValue(ctx string, primary dalfoxProbe, tokenFor func(role string) string) string {
 	if strings.HasPrefix(ctx, "url-attribute") {
 		return "https://example.invalid/" + tokenFor("control")
+	}
+	if dalfoxIsJSEventStringContext(ctx) {
+		return "\\" + primary.Payload
 	}
 	if enc := dalfoxEntityEncode(primary.Payload); enc != primary.Payload {
 		return enc
@@ -1095,9 +1316,47 @@ func dalfoxControlValue(ctx string, primary dalfoxProbe, tokenFor func(role stri
 	return tokenFor("control")
 }
 
+// dalfoxControlReflectedRaw reports whether a control response
+// contains any reflected probe payload as a raw (executable)
+// breakout. Generic contexts: any raw occurrence. PR-B
+// event-handler JS-string contexts: the JS-escaped control
+// legitimately contains the primary detect text preceded by the
+// control's own backslash (odd count = JS-escaped quote, inert);
+// only an occurrence preceded by an even number of backslashes is
+// an unescaped breakout — which is what a JS-escaping sink
+// produces (its own escape backslash plus the control's make an
+// even count, and the quote closes the string in JS parsing), so
+// such sinks correctly fail the control and stay candidates.
+func dalfoxControlReflectedRaw(bodyLower, ctx string, p dalfoxProbe) bool {
+	if !dalfoxIsJSEventStringContext(ctx) {
+		return strings.Contains(bodyLower, p.detect)
+	}
+	for off := 0; off < len(bodyLower); {
+		idx := strings.Index(bodyLower[off:], p.detect)
+		if idx < 0 {
+			return false
+		}
+		pos := off + idx
+		backslashes := 0
+		for j := pos - 1; j >= 0 && bodyLower[j] == '\\'; j-- {
+			backslashes++
+		}
+		if backslashes%2 == 0 {
+			return true
+		}
+		off = pos + 1
+	}
+	return false
+}
+
 // dalfoxControlIsInert reports whether the control for this context
 // is the inert-marker/URL form rather than the entity-encoded form.
+// Event-handler JS-string contexts use neither: their JS-escaped
+// control is reported separately by the caller.
 func dalfoxControlIsInert(ctx string, primary dalfoxProbe) bool {
+	if dalfoxIsJSEventStringContext(ctx) {
+		return false
+	}
 	if strings.HasPrefix(ctx, "url-attribute") {
 		return true
 	}

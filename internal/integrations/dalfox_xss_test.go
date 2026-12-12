@@ -419,6 +419,20 @@ func reflectiveHandler(transform func(string) string) http.HandlerFunc {
 			_, _ = w.Write([]byte(`<html><body><script><!--<script> x --!></script><p>` + q + `</p></script></body></html>`))
 		case "/script-escaped-bang":
 			_, _ = w.Write([]byte(`<html><body><script><!-- --!><script></script><p>` + q + `</p></script></body></html>`))
+		// Fabrication-farm shapes (fabrication_farm_test.go): lookalike
+		// closers inside inert regions precede the marker, which stays
+		// inside that region — honouring the fake closer would wrongly
+		// promote the marker to element content.
+		case "/farm-comment-fake-close":
+			_, _ = w.Write([]byte(`<html><body><!-- </script> <p>` + q + `</p> --></body></html>`))
+		case "/farm-attr-fake-close-script":
+			_, _ = w.Write([]byte(`<html><body><script type="text/plain" data-x="</script>">` + q + `</script></body></html>`))
+		case "/farm-title-attr-fake-close":
+			_, _ = w.Write([]byte(`<html><head><title data-x="</script> ` + q + `">t</title></head><body>x</body></html>`))
+		case "/farm-textplain-double-escape":
+			_, _ = w.Write([]byte(`<html><body><script type="text/plain"><!--<script></script><p>` + q + `</p></script></body></html>`))
+		case "/farm-long-json-fake-body-close":
+			_, _ = w.Write([]byte(`<html><body><script type="application/json">` + strings.Repeat("x", 500) + `</script><body></body><p>` + q + `</p></body></html>`))
 		default:
 			_, _ = w.Write([]byte(`<html><body><p>hi ` + q + `</p></body></html>`))
 		}

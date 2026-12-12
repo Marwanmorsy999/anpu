@@ -68,6 +68,65 @@ func displayKeyName(k string) string {
 	return k
 }
 
+// placeholderEnvValues are whole-value placeholders (compared
+// lowercased) that carry no credential signal: docs/example values,
+// template defaults, and your-*-here style instructions. The
+// structured rules in isPlaceholderEnvValue cover the rest.
+var placeholderEnvValues = map[string]struct{}{
+	"change-me": {}, "change_me": {}, "changethis": {}, "change-this": {},
+	"change_this": {}, "replace-me": {}, "replace_me": {}, "insert-here": {},
+	"example": {}, "sample": {}, "dummy": {}, "fake": {}, "demo": {},
+	"test": {}, "testing": {}, "placeholder": {}, "todo": {}, "tbd": {},
+	"none": {}, "null": {}, "your-api-key": {}, "your_api_key": {},
+	"your-key": {}, "your-token": {}, "your-secret": {}, "your-password": {},
+}
+
+// envVarRefRe matches a whole value that is a bare $VAR reference;
+// ${VAR...} forms are handled by prefix in isPlaceholderEnvValue.
+var envVarRefRe = regexp.MustCompile(`^\$[A-Za-z_][A-Za-z0-9_]*$`)
+
+// isPlaceholderEnvValue reports whether v (already unquoted by the
+// caller) is an obvious placeholder rather than a credential value:
+// ${VAR} / $VAR references, <angle-bracket> templates, the exact
+// placeholder words above, changeme* and your-*-here instructions,
+// and runs of x's or *'s (XXXX, ****; a single x stays a real short
+// value). Whole-value only by design: a shaped value that merely
+// contains such a word (sk_test_..., postgres://u:example@h) is not
+// suppressed.
+func isPlaceholderEnvValue(v string) bool {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return true
+	}
+	if strings.HasPrefix(v, "${") || envVarRefRe.MatchString(v) {
+		return true
+	}
+	if len(v) > 1 && strings.HasPrefix(v, "<") && strings.HasSuffix(v, ">") {
+		return true
+	}
+	lower := strings.ToLower(v)
+	if _, ok := placeholderEnvValues[lower]; ok {
+		return true
+	}
+	if strings.HasPrefix(lower, "changeme") {
+		return true
+	}
+	if (strings.HasPrefix(lower, "your-") && strings.HasSuffix(lower, "-here")) ||
+		(strings.HasPrefix(lower, "your_") && strings.HasSuffix(lower, "_here")) {
+		return true
+	}
+	return len(lower) >= 3 && (allSameByte(lower, 'x') || allSameByte(lower, '*'))
+}
+
+func allSameByte(s string, c byte) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] != c {
+			return false
+		}
+	}
+	return len(s) > 0
+}
+
 func classify(p probe, body string) (contentLevel, string) {
 	switch p.kind {
 	case kindEnv:
@@ -93,9 +152,14 @@ func classify(p probe, body string) (contentLevel, string) {
 // distinct pattern family — a credential-shaped value (AKIA-style key,
 // sk_live/sk_test-style token, or a connection string carrying a
 // password) or a credential-like key NAME. One pair, or several pairs
-// with neither credential family, is candidate-only. Evidence names
-// pattern types, counts, and key names only; values are redacted and
-// never printed.
+// with neither credential family, is candidate-only. A pair whose
+// value is an obvious placeholder (changeme, example, test,
+// your-*-here, XXXX-style runs, ${VAR} references, ...) earns neither
+// credential leg: the pair still counts toward the distinct-pair
+// total, but a sensitive key NAME over a placeholder value is not a
+// credential signal, so placeholder-only files stay candidates.
+// Evidence names pattern types, counts, and key names only; values
+// are redacted and never printed.
 func classifyEnv(body string) (contentLevel, string) {
 	values := map[string]string{}
 	var keys []string
@@ -116,6 +180,12 @@ func classifyEnv(body string) (contentLevel, string) {
 	shaped, sensitive := false, false
 	for _, k := range keys {
 		v := values[k]
+		if isPlaceholderEnvValue(v) {
+			// Placeholder values earn no credential leg (see the
+			// classifyEnv contract): the pair counts, the signal
+			// does not.
+			continue
+		}
 		if credAKIARe.MatchString(v) || credStripeRe.MatchString(v) || credConnStringRe.MatchString(v) {
 			shaped = true
 		}

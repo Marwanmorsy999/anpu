@@ -1989,9 +1989,18 @@ fires on an HTML button.
   (`SVGAnimationElement` subclasses; MDN
   `SVGAnimationElement`/begin/end/repeatEvent pages, and SVG 2
   §15.2.1/§15.8.1: animation event attributes "have no effect on
-  other elements"); `onzoom` → `svg` only (SVG 1.1 §16.2 SVGZoom:
-  only applicable to outermost `svg` elements, target is the
-  `svg` element). No other handler is scoped in this PR:
+  other elements") **inside an `<svg>` ancestor** — a bare
+  `<animate>` in HTML body is an unknown element and never
+  dispatches; svg-depth is counted in the sequential prefix scan
+  (terminated non-self-closing `<svg>` opens minus `</svg>`
+  closes, floor 0; a self-closing `<svg/>` does not count), a
+  prefix-scan approximation (foreignObject/MathML integration
+  points not modelled, the pre-existing foreign-content limit);
+  `onzoom` → **no element** (empty allow-list; candidate on every
+  element including `<svg>`: MDN's `SVGSVGElement` page lists no
+  `onzoom` handler, its zoom pages 404, SVG 2 §15.2 has no zoom
+  row, and only obsolete SVG 1.1 §16.2 names an `svg` target —
+  no current dispatch evidence supports promotion). No other handler is scoped in this PR:
   media/form-associated handlers and the `onload`/`onerror` class
   stay name-only global — a documented accepted residual (code
   comment + `docs/scanners.md`), not silently extended. Tag
@@ -1999,18 +2008,27 @@ fires on an HTML button.
   script/RCDATA/raw-text opening tags stay candidate regardless),
   and unknown `on*` names are unchanged (candidate).
 - **Tier flip (behavior change).** Wrong-element scoped-handler
-  reflections move CONFIRMED (High/High) → candidate
-  (Medium/Medium, retained `js-event-attribute` kind). Matching-
-  element scoped reflections and all global-handler reflections
+  reflections — including animation handlers without `<svg>`
+  ancestry and `onzoom` on every element (`<svg>` included) —
+  move CONFIRMED (High/High) → candidate (Medium/Medium,
+  retained `js-event-attribute` kind). Matching-element scoped
+  reflections inside `<svg>` and all global-handler reflections
   are unchanged. Budget delta 0 (same probe families; the
   wrong-element path reuses the existing candidate fallback).
 - **Traps.** Classification pins: `onbegin` on `<button>` →
-  `js-event-attribute`; `onbegin` on `<animate>` (bare;
-  `animatemotion`/`set` likewise) → `js-event-string-single`;
+  `js-event-attribute`; `onbegin` on `<animate>` inside `<svg>`
+  (`animatemotion`/`set` likewise, `onend`/`onrepeat` positives,
+  uppercase `<ANIMATE ONBEGIN>` inside `<svg>`) →
+  `js-event-string-single`; bare `animate`/`animatemotion`/`set`
+  (no `<svg>` ancestor, after a self-closing `<svg/>`, or after
+  `</svg>`) → candidate kind; `<template><svg><animate onbegin>`
+  → template candidate kind (container precedence wins);
   `onend`/`onrepeat` on `<button>` → candidate kind; `onzoom` on
-  `<div>` → candidate kind; `onzoom` on `<svg>` → promoted
-  `js-event-string-single`. HTTP sinks: `/event-handler-onbegin-button`
-  → exactly one Medium/Medium candidate, never confirmed;
+  `<div>` and on `<svg>` → candidate kind (nowhere promotes).
+  HTTP sinks: `/event-handler-onbegin-button` → exactly one
+  Medium/Medium candidate, never confirmed;
+  `/event-handler-onbegin-bare-animate` (bare `<animate
+  onbegin>` in body) → exactly one candidate, never confirmed;
   `/event-handler-onbegin-animate`
   (`<svg><animate onbegin="show('…')">`) → CONFIRMED High/High
   corroborated (added to the confirmed-contexts suite);

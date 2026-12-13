@@ -89,8 +89,17 @@
 //     onerror, onmouseover, onload, media events, etc.; existing
 //     contract retained), and ELEMENT-SCOPED handlers
 //     (dalfoxScopedHandlerElements), which confirm ONLY on an
-//     element that can dispatch that event. A scoped handler on
-//     any other element keeps the retained candidate kind
+//     element that can dispatch that event. The SVG animation
+//     handlers (onbegin/onend/onrepeat) additionally require
+//     <svg> ancestry — a bare <animate> in HTML body is an unknown
+//     element and never dispatches — counted as svg-depth ≥1 at
+//     the tag in the prefix scan (a self-closing <svg/> does not
+//     count; see dalfoxScopedHandlerElements and the Limits note
+//     on the approximation). onzoom is scoped to NO element: it
+//     stays candidate on every element, <svg> included, because
+//     no current dispatch evidence exists for it. A scoped
+//     handler on any other element (or without the required
+//     ancestry) keeps the retained candidate kind
 //     (dalfoxCtxJSEvent) — never silent, never no-finding (explicit
 //     ruling: do not repeat the candidate→no-finding pattern). Other
 //     interface-specific handlers (media/form-associated events and
@@ -156,10 +165,13 @@
 //     attribute-name/tag positions, handlers on
 //     template/select/frameset/script/RCDATA/raw-text opening tags,
 //     non-compiling attributes (end-tag, duplicate, unknown on*
-//     names — browsers never run those), and element-scoped
-//     handlers on a non-matching element (PR-C/P0-1: e.g. onbegin
-//     on a <button> — the event never dispatches there; retained
-//     candidate, never silent).
+//     names — browsers never run those), element-scoped handlers
+//     on a non-matching element or without the required ancestry
+//     (PR-C/P0-1 fix round: onbegin on a <button>, and a bare
+//     <animate onbegin> with no <svg> ancestor — an unknown HTML
+//     element there; retained candidate, never silent), and
+//     onzoom on every element (scoped to nothing: no current
+//     dispatch evidence, so candidate everywhere incl. <svg>).
 //     Browsers entity-decode handler attribute values before running
 //     them, so an entity-encoded control does not neutralize there
 //     (the promoted subkinds use the JS-escaped control instead —
@@ -183,7 +195,13 @@
 // strings/comments/regexes, and markup-looking text in a JS-code
 // position can misclassify *between* contexts (the PR-B double-escape
 // subkinds model JS position by scanJSStringQuote exactly as plain
-// script contexts already do); the design
+// script contexts already do). The PR-C svg-depth counter is part of
+// that approximation: it counts terminated <svg> start tags (not
+// self-closing) minus </svg> closes in the sequential prefix scan,
+// without modelling foreignObject HTML subtrees or MathML
+// integration points (pre-existing foreign-content limit) — so
+// "P0-1 fixed" claims for animation handlers hold only under that
+// prefix-scan model, not as a full DOM ancestry proof. The design
 // rule that keeps that from fabricating confirmations is that every
 // confirmable result requires a fully scanned prefix (marker offset
 // ≤ 400 bytes) plus positive in-window evidence (a scanned
@@ -407,13 +425,20 @@ func dalfoxIsSpace(c byte) bool {
 // curDuplicate reports whether curAttr repeats an earlier attribute
 // name in the same tag (browsers drop duplicate attributes — the
 // first occurrence wins, matching attrs — so a handler in a later
-// duplicate never compiles).
+// duplicate never compiles). selfClosing reports that a '/'
+// separator immediately preceded the terminating '>' (raw "/>"):
+// in foreign content (inline SVG) the self-closing flag is
+// acknowledged, so the element closes at once and must not open
+// an ancestor scope (the svg-depth counter in the classifier
+// relies on this). A '/' consumed as part of an attribute value
+// (quoted or unquoted) never sets it.
 type dalfoxTagParse struct {
 	name         string
 	closing      bool
 	attrs        map[string]string
 	end          int // index just past '>' when terminated; len(s) otherwise
 	terminated   bool
+	selfClosing  bool
 	curAttr      string
 	curQuote     byte
 	curValue     string
@@ -436,7 +461,14 @@ func parseDalfoxTag(s string, lt int) dalfoxTagParse {
 	}
 	out.name = s[nameStart:i]
 	for i < len(s) {
+		// Track the last between-attributes separator consumed:
+		// a '/' immediately before '>' marks the tag self-closing
+		// (raw "/>"); whitespace after the '/' clears it, and a
+		// '/' inside an attribute value is consumed by the value
+		// scans below, never here, so it cannot set it.
+		sepSlash := false
 		for i < len(s) && (dalfoxIsSpace(s[i]) || s[i] == '/') {
+			sepSlash = s[i] == '/'
 			i++
 		}
 		if i >= len(s) {
@@ -444,6 +476,7 @@ func parseDalfoxTag(s string, lt int) dalfoxTagParse {
 		}
 		if s[i] == '>' {
 			out.terminated = true
+			out.selfClosing = sepSlash
 			out.end = i + 1
 			return out
 		}
@@ -927,12 +960,14 @@ func dalfoxNavigationalURLPair(tag, attr string) bool {
 // dalfoxKnownEventHandlerAttrs is the standard HTML event-handler
 // content attribute names — the global on* attributes browsers
 // actually compile as event handlers (WHATWG HTML event-handler
-// content attributes). The SVG animation/zoom handlers
-// onbegin/onend/onrepeat/onzoom are included here for name
+// content attributes). The SVG animation handler names
+// onbegin/onend/onrepeat and onzoom are included here for name
 // membership, but PR-C splits them out as element-scoped (see
 // dalfoxScopedHandlerElements): name membership alone is NOT
 // sufficient for those — the promotion gate also requires the
-// reflected element to be one that dispatches the event (P0-1).
+// reflected element to be one that dispatches the event (and, for
+// the animation handlers, <svg> ancestry; onzoom is scoped to no
+// element at all) (P0-1).
 // Every other name in this set keeps the pre-PR-C global contract:
 // it confirms on an ordinary element exactly as before, including
 // handlers that are interface-specific in a fuller model (media
@@ -985,8 +1020,15 @@ func dalfoxIsKnownEventHandlerAttr(attr string) bool {
 // subset of dalfoxKnownEventHandlerAttrs: handler name → the only
 // (lowercased) tag names on which that event ever dispatches. The
 // promotion gate requires known-name AND (not scoped OR tag ∈
-// allowed); a scoped handler on any other element keeps the
-// retained candidate kind dalfoxCtxJSEvent (never silent).
+// allowed) AND, for the handlers in
+// dalfoxScopedHandlersRequireSVGAncestor, svg-ancestry evidence
+// (svg-depth ≥1 at the tag, threaded through
+// dalfoxInTagContext). Map presence alone marks a handler scoped
+// even when its allow-list is EMPTY (onzoom: scoped to nothing,
+// candidate on every element). A scoped handler on any other
+// element — or, for animation handlers, without <svg> ancestry —
+// keeps the retained candidate kind dalfoxCtxJSEvent (never
+// silent).
 //
 // Evidence (fetched 2026-12-13 for this PR):
 //   - onbegin/onend/onrepeat: MDN SVGAnimationElement defines
@@ -1003,14 +1045,26 @@ func dalfoxIsKnownEventHandlerAttr(attr string) bool {
 //     other elements" (https://w3c.github.io/svgwg/svg2-draft/interact.html).
 //     Allowed tags (classifier input is body-lowercased, so camelCase
 //     tags match lowercased): animate, animatemotion,
-//     animatetransform, set.
-//   - onzoom: SVG 1.1 §16.2 SVGZoom row: "only applicable to
-//     outermost svg elements ... The target of the event is the
-//     'svg' element", tied to SVGSVGElement.currentScale
-//     (https://www.w3.org/TR/SVG11/interact.html). MDN has no
-//     SVGSVGElement zoom_event page (404 on fetch) and the
-//     SVGSVGElement page lists no onzoom handler, so scoping rests
-//     on that spec text: svg root only.
+//     animatetransform, set. Tag match alone is NOT sufficient:
+//     in HTML parsing a bare <animate> outside <svg> is an unknown
+//     HTML element, never an SVGAnimationElement instance, so the
+//     animation handlers additionally require svg-depth ≥1 at the
+//     tag (terminated, non-self-closing <svg> opens minus </svg>
+//     closes in the sequential prefix scan, floor 0; a
+//     self-closing <svg/> is acknowledged in foreign content and
+//     closes at once, so it never increments). That counter is a
+//     prefix-scan approximation — foreignObject HTML subtrees and
+//     MathML integration points are not modelled (pre-existing
+//     foreign-content limit, see the file-header Limits note).
+//   - onzoom: scoped to NO element (empty allow-list below). No
+//     current dispatch evidence exists: MDN's SVGSVGElement page
+//     lists no onzoom handler and its zoom_event pages 404, and
+//     SVG 2 §15.2's events table has no zoom row; the only text
+//     naming an svg target is the obsolete SVG 1.1 §16.2 (2011,
+//     currentScale magnification, https://www.w3.org/TR/SVG11/interact.html).
+//     Promotion on <svg> would itself claim a dispatch no current
+//     evidence supports, so onzoom stays candidate (dalfoxCtxJSEvent)
+//     on EVERY element, <svg> included, until evidence exists.
 //
 // No other whitelist handler is scoped here (see the accepted
 // residual note on dalfoxKnownEventHandlerAttrs).
@@ -1018,19 +1072,40 @@ var dalfoxScopedHandlerElements = map[string][]string{
 	"onbegin":  {"animate", "animatemotion", "animatetransform", "set"},
 	"onend":    {"animate", "animatemotion", "animatetransform", "set"},
 	"onrepeat": {"animate", "animatemotion", "animatetransform", "set"},
-	"onzoom":   {"svg"},
+	// onzoom: empty allow-list = scoped to nothing (see evidence
+	// above). Map presence is what marks it scoped; the gate
+	// helper must not treat an empty slice as "global".
+	"onzoom": {},
+}
+
+// dalfoxScopedHandlersRequireSVGAncestor is the subset of
+// dalfoxScopedHandlerElements whose events dispatch only to
+// SVGAnimationElement instances inside an SVG tree: the tag must
+// match the allow-list AND sit at svg-depth ≥1 (see the ancestry
+// note above). Global handlers and onzoom are unaffected by depth.
+var dalfoxScopedHandlersRequireSVGAncestor = map[string]bool{
+	"onbegin": true, "onend": true, "onrepeat": true,
 }
 
 // dalfoxHandlerAllowedOnElement reports whether a known handler
-// (attr) may dispatch on tag: global handlers (not in the scoped
-// map) are allowed on any element; scoped handlers only on their
-// listed tags. Both inputs are lowercased defensively — the
-// classifier already lowercases the prefix, but direct callers
-// must not depend on that.
-func dalfoxHandlerAllowedOnElement(tag, attr string) bool {
-	allowed, scoped := dalfoxScopedHandlerElements[strings.ToLower(attr)]
+// (attr) may dispatch on tag at the given svg-depth (number of
+// enclosing <svg> elements counted in the prefix scan before this
+// tag): global handlers (not in the scoped map) are allowed on
+// any element at any depth; scoped handlers only on their listed
+// tags — an EMPTY allow-list (onzoom) matches no tag, so it is
+// candidate everywhere while still scoped (map presence, not
+// slice length, decides). Animation handlers additionally
+// require svgDepth ≥1. Tag and attr are lowercased defensively —
+// the classifier already lowercases the prefix, but direct
+// callers must not depend on that.
+func dalfoxHandlerAllowedOnElement(tag, attr string, svgDepth int) bool {
+	attr = strings.ToLower(attr)
+	allowed, scoped := dalfoxScopedHandlerElements[attr]
 	if !scoped {
 		return true
+	}
+	if dalfoxScopedHandlersRequireSVGAncestor[attr] && svgDepth < 1 {
+		return false
 	}
 	tag = strings.ToLower(tag)
 	for _, t := range allowed {
@@ -1041,8 +1116,12 @@ func dalfoxHandlerAllowedOnElement(tag, attr string) bool {
 	return false
 }
 
-// dalfoxInTagContext classifies a marker inside an unterminated tag.
-func dalfoxInTagContext(tag dalfoxTagParse) string {
+// dalfoxInTagContext classifies a marker inside an unterminated
+// tag. svgDepth is the <svg> nesting depth counted from tags
+// completed before this tag in the classifier's sequential prefix
+// scan (terminated non-self-closing <svg> opens minus </svg>
+// closes, floor 0); scoped animation handlers require it ≥1.
+func dalfoxInTagContext(tag dalfoxTagParse, svgDepth int) string {
 	if tag.curAttr == "" {
 		return dalfoxCtxTag
 	}
@@ -1069,9 +1148,13 @@ func dalfoxInTagContext(tag dalfoxTagParse) string {
 		// — arbitrary on* names like onfoo/one never compile), and
 		// (PR-C/P0-1) element×event dispatchability: a scoped
 		// handler (dalfoxScopedHandlerElements, e.g. onbegin) only
-		// promotes on a tag that dispatches it; on any other tag it
-		// falls through to the retained candidate kind below —
-		// candidate, never silent. Global handlers are unaffected.
+		// promotes on a tag that dispatches it — animation handlers
+		// additionally only inside <svg> ancestry (svgDepth ≥1 at
+		// this tag; a bare <animate> is an unknown HTML element),
+		// and onzoom (empty allow-list) nowhere; in every other
+		// case it falls through to the retained candidate kind
+		// below — candidate, never silent. Global handlers are
+		// unaffected by tag scope and by svgDepth.
 		// The generic attribute-* contexts below are deliberately NOT
 		// gated this way (their breakout probes execute even from
 		// end-tag/duplicate positions in the reflection model);
@@ -1087,7 +1170,7 @@ func dalfoxInTagContext(tag dalfoxTagParse) string {
 			return dalfoxCtxFrameset
 		}
 		if !tag.closing && !tag.curDuplicate && dalfoxIsKnownEventHandlerAttr(attr) &&
-			dalfoxHandlerAllowedOnElement(tag.name, attr) &&
+			dalfoxHandlerAllowedOnElement(tag.name, attr, svgDepth) &&
 			(tag.curQuote == '"' || tag.curQuote == '\'') &&
 			tag.name != "script" && !dalfoxIsRCDATA(tag.name) && !dalfoxIsRawText(tag.name) {
 			if jsq := scanJSStringQuote(tag.curValue); jsq != 0 {
@@ -1156,6 +1239,18 @@ func classifyDalfoxReflectionContext(bodyLower, markerLower string) string {
 	}
 	before := bodyLower[:idx]
 
+	// svgDepth counts <svg> ancestry for the PR-C animation-
+	// handler gate: terminated non-self-closing <svg> start tags
+	// minus </svg> closes walked by this sequential scan (floor
+	// 0). It is updated only from tags COMPLETED before the tag
+	// holding the marker — the marker's own tag is unterminated
+	// and never counted — and container/raw/script scans jump
+	// over their content, so <svg> tags inside them never affect
+	// the depth (template/select/frameset ancestors still win
+	// earlier with their candidate kinds). Prefix-scan
+	// approximation: foreignObject/MathML not modelled (see the
+	// file-header Limits note).
+	svgDepth := 0
 	i := 0
 	for i < len(before) {
 		if before[i] != '<' {
@@ -1181,11 +1276,17 @@ func classifyDalfoxReflectionContext(bodyLower, markerLower string) string {
 		}
 		tag := parseDalfoxTag(before, i)
 		if !tag.terminated {
-			return dalfoxInTagContext(tag)
+			return dalfoxInTagContext(tag, svgDepth)
 		}
 		if tag.closing {
+			if tag.name == "svg" && svgDepth > 0 {
+				svgDepth--
+			}
 			i = tag.end
 			continue
+		}
+		if tag.name == "svg" && !tag.selfClosing {
+			svgDepth++
 		}
 		switch {
 		case dalfoxIsRCDATA(tag.name):

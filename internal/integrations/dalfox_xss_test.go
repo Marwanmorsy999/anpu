@@ -101,18 +101,31 @@ func TestClassifyDalfoxReflectionContext(t *testing.T) {
 		{"event-uppercase-onclick", `<html><body><BUTTON ONCLICK="show('MARKERx')">x</BUTTON></body></html>`, dalfoxCtxJSEventStrSingle},
 		// PR-C (P0-1): element-scoped handlers confirm only on a
 		// dispatching element; wrong-element stays the retained
-		// candidate kind (never silent). Bare <animate> pins the
-		// tag-local classifier (source animateMotion lowercases to
-		// animatemotion in the harness). onzoom on <svg> promotes
-		// per SVG 1.1 §16.2 (SVGZoom target is the svg element).
+		// candidate kind (never silent). Fix round: animation
+		// handlers additionally require <svg> ancestry (svg-depth
+		// ≥1 at the tag; source animateMotion lowercases to
+		// animatemotion in the harness), so bare animation elements
+		// are candidate; onzoom is scoped to nothing (no current
+		// dispatch evidence) and stays candidate everywhere,
+		// <svg> included. Template ancestry still wins over svg.
 		{"event-onbegin-button-wrong-element", `<html><body><button onbegin="show('MARKERx')">x</button></body></html>`, dalfoxCtxJSEvent},
 		{"event-onend-button-wrong-element", `<html><body><button onend="show('MARKERx')">x</button></body></html>`, dalfoxCtxJSEvent},
 		{"event-onrepeat-button-wrong-element", `<html><body><button onrepeat="show('MARKERx')">x</button></body></html>`, dalfoxCtxJSEvent},
-		{"event-onbegin-animate", `<html><body><animate onbegin="show('MARKERx')"></animate></body></html>`, dalfoxCtxJSEventStrSingle},
-		{"event-onbegin-animatemotion", `<html><body><animateMotion onbegin="show('MARKERx')"></animateMotion></body></html>`, dalfoxCtxJSEventStrSingle},
-		{"event-onbegin-set", `<html><body><set onbegin="show('MARKERx')"></set></body></html>`, dalfoxCtxJSEventStrSingle},
+		{"event-onbegin-svg-animate", `<html><body><svg><animate onbegin="show('MARKERx')"></animate></svg></body></html>`, dalfoxCtxJSEventStrSingle},
+		{"event-onbegin-svg-animatemotion", `<html><body><svg><animateMotion onbegin="show('MARKERx')"></animateMotion></svg></body></html>`, dalfoxCtxJSEventStrSingle},
+		{"event-onbegin-svg-set", `<html><body><svg><set onbegin="show('MARKERx')"></set></svg></body></html>`, dalfoxCtxJSEventStrSingle},
+		{"event-onend-svg-animate", `<html><body><svg><animate onend="show('MARKERx')"></animate></svg></body></html>`, dalfoxCtxJSEventStrSingle},
+		{"event-onrepeat-svg-animate", `<html><body><svg><animate onrepeat="show('MARKERx')"></animate></svg></body></html>`, dalfoxCtxJSEventStrSingle},
+		{"event-onbegin-svg-uppercase-animate", `<html><body><SVG><ANIMATE ONBEGIN="show('MARKERx')"></ANIMATE></SVG></body></html>`, dalfoxCtxJSEventStrSingle},
+		{"event-onbegin-bare-animate-no-svg", `<html><body><animate onbegin="show('MARKERx')"></animate></body></html>`, dalfoxCtxJSEvent},
+		{"event-onbegin-bare-animatemotion-no-svg", `<html><body><animateMotion onbegin="show('MARKERx')"></animateMotion></body></html>`, dalfoxCtxJSEvent},
+		{"event-onbegin-bare-set-no-svg", `<html><body><set onbegin="show('MARKERx')"></set></body></html>`, dalfoxCtxJSEvent},
+		{"event-onbegin-animate-after-selfclosing-svg", `<html><body><svg/><animate onbegin="show('MARKERx')"></animate></body></html>`, dalfoxCtxJSEvent},
+		{"event-onbegin-animate-after-closed-svg", `<html><body><svg></svg><animate onbegin="show('MARKERx')"></animate></body></html>`, dalfoxCtxJSEvent},
+		{"event-onbegin-animate-nested-svg-one-close", `<html><body><svg><svg></svg><animate onbegin="show('MARKERx')"></animate></svg></body></html>`, dalfoxCtxJSEventStrSingle},
+		{"event-onbegin-template-svg-animate", `<html><body><template><svg><animate onbegin="show('MARKERx')"></animate></svg></template></body></html>`, dalfoxCtxTemplate},
 		{"event-onzoom-div-wrong-element", `<html><body><div onzoom="show('MARKERx')">x</div></body></html>`, dalfoxCtxJSEvent},
-		{"event-onzoom-svg", `<html><body><svg onzoom="show('MARKERx')"></svg></body></html>`, dalfoxCtxJSEventStrSingle},
+		{"event-onzoom-svg-no-dispatch-evidence", `<html><body><svg onzoom="show('MARKERx')"></svg></body></html>`, dalfoxCtxJSEvent},
 		{"event-comment-in-string", `<html><body><button onclick="show('/*', 'MARKERx')">x</button></body></html>`, dalfoxCtxJSEventStrSingle},
 		{"comment", `<html><!-- MARKERx --><p>hi</p></html>`, dalfoxCtxComment},
 		{"script-src-nonnav", `<html><head><script src="MARKERx"></script></head></html>`, dalfoxCtxURLNonNav},
@@ -554,13 +567,18 @@ func reflectiveHandler(transform func(string) string) http.HandlerFunc {
 		case "/event-handler-onfoo":
 			_, _ = w.Write([]byte(`<html><body><button onfoo="show('` + q + `')">x</button></body></html>`))
 		// PR-C (P0-1) element×event sinks: scoped handlers on a
-		// wrong element stay candidate; onbegin on <animate>
-		// inside <svg> confirms (JS-string single inside a
-		// double-quoted attribute).
+		// wrong element — or, for animation handlers, without
+		// <svg> ancestry (bare-animate) — stay candidate; onbegin
+		// on <animate> inside <svg> confirms (JS-string single
+		// inside a double-quoted attribute).
 		case "/event-handler-onbegin-button":
 			_, _ = w.Write([]byte(`<html><body><button onbegin="show('` + q + `')">x</button></body></html>`))
 		case "/event-handler-onbegin-animate":
 			_, _ = w.Write([]byte(`<html><body><svg><animate onbegin="show('` + q + `')"></animate></svg></body></html>`))
+		case "/event-handler-onbegin-bare-animate":
+			// Fix round: bare <animate> (no <svg> ancestor) is an
+			// unknown HTML element — candidate, never confirmed.
+			_, _ = w.Write([]byte(`<html><body><animate onbegin="show('` + q + `')"></animate></body></html>`))
 		case "/event-handler-onzoom-div":
 			_, _ = w.Write([]byte(`<html><body><div onzoom="show('` + q + `')">x</div></body></html>`))
 		case "/script-raw":
@@ -769,8 +787,10 @@ func TestDalfoxEmbeddedCandidateOnlySinks(t *testing.T) {
 		// PR-C (P0-1): scoped handlers on wrong elements
 		// (onbegin on a button never dispatches; onzoom on a
 		// div likewise) stay exactly one candidate, never
-		// confirmed, never silent.
+		// confirmed, never silent. Fix round: a bare <animate>
+		// onbegin with no <svg> ancestor is likewise candidate.
 		"/event-handler-onbegin-button?q=anpu",
+		"/event-handler-onbegin-bare-animate?q=anpu",
 		"/event-handler-onzoom-div?q=anpu",
 		"/script-double-code-comment?q=anpu",
 		"/long-title?q=anpu",

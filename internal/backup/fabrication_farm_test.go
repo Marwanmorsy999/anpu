@@ -117,6 +117,17 @@ func TestClassifySuffixPlaceholderExclusion(t *testing.T) {
 		{"mixed placeholder plus real env tokens", "DB_PASSWORD=changeme\nAPP_NAME=bench\nANPU_FIXTURE_CANARY_API_KEY=ANPU_FIXTURE_CANARY_VALUE\n", levelConfirmed},
 		{"non-placeholder php still confirms", "<?php\ndefine('DB_PASSWORD','ANPU_FIXTURE_CANARY_PW');\n", levelConfirmed},
 		{"prose without pairs stays none", strings.Repeat("ordinary prose without any modelled pattern. ", 8), levelNone},
+		// Fix round B2: benign $var placeholders manufacture nothing.
+		// $foo/$template are not config-like (no php-config token,
+		// no span blanking) and match no family pre-blank, so the
+		// suffix level stays none — never a manufactured candidate.
+		{"benign $foo placeholder", "$foo = 'example';\n", levelNone},
+		{"benign $template placeholder", "$template = 'placeholder';\n", levelNone},
+		{"benign $foo under php open", "<?php\n$foo = 'example';\n", levelCandidate},
+		// Genuine conversions still preserve candidate via the
+		// pre-blank guard: pre-blank >= candidate, post-blank below.
+		{"config-like $config placeholder alone", "$config = 'test';\n", levelCandidate},
+		{"benign env placeholders stay candidate", "APP_NAME=example\nAPP_ENV=test\n", levelCandidate},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -185,6 +196,22 @@ func TestIsPlaceholderTextValueParityTable(t *testing.T) {
 		if got := isPlaceholderTextValue(tc.value); got != tc.want {
 			t.Fatalf("isPlaceholderTextValue(%q)=%v want %v", tc.value, got, tc.want)
 		}
+	}
+}
+
+// Trap 9 (fix round B2): benign $var placeholder assignments at
+// suffix paths manufacture no candidate. $foo/$template are not
+// config-like (no php-config-define token, no blanking span) and
+// match no pattern family pre-blank, so the pre-blank guard keeps
+// the suffix level at none (pre-PR behavior restored for these).
+// Expected tier: no finding at either path.
+func TestBackupFarmBenignVarPlaceholderNoFinding(t *testing.T) {
+	findings := runFarmBackup(t, map[string][]byte{
+		"/index.php.bak":  []byte("$foo = 'example';\n"),
+		"/config.yml.bak": []byte("$template = 'placeholder';\n"),
+	})
+	if len(findings) != 0 {
+		t.Fatalf("benign $var placeholders must yield no finding, got %+v", findings)
 	}
 }
 

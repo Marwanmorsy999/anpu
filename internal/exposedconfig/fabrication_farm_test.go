@@ -224,7 +224,23 @@ func TestExposedConfigFarmPHPRealValueStillConfirms(t *testing.T) {
 	assertFarmExactlyOneConfirmed(t, findings, "Exposed PHP configuration backup confirmed (/config.php.bak)")
 }
 
-// Unit pins for the PHP placeholder leg behind traps 7-8: $var
+// Trap 9 (fix round B1): multi-line formatting of placeholder
+// credential defines still degrades to an emitted candidate —
+// body-wide value extraction must not be evaded by a newline before
+// the value (single-line trap 7 shape, reformatted).
+func TestExposedConfigFarmPHPMultiLinePlaceholdersStayCandidate(t *testing.T) {
+	body := "<?php\ndefine('DB_HOST','localhost');\ndefine('DB_PASSWORD',\n'changeme');\ndefine('API_KEY',\n'your-api-key-here');\n"
+	findings, _, _ := runBodies(t, map[string]string{"/config.php.bak": body})
+	f := assertFarmExactlyOneCandidate(t, findings)
+	if f.Title != "Possible exposed PHP configuration backup (/config.php.bak)" {
+		t.Fatalf("multi-line placeholder PHP creds must stay a candidate, got title %q", f.Title)
+	}
+	if !strings.Contains(f.Evidence.Observed, "placeholder") {
+		t.Fatalf("evidence must record the placeholder degradation, got %q", f.Evidence.Observed)
+	}
+}
+
+// Unit pins for the PHP placeholder leg behind traps 7-9: $var
 // assignments, quote styles, empty values, mixed placeholder+real
 // pairs, and the documented unparseable-value fallback (a constant
 // RHS keeps the pre-#144 name-only leg).
@@ -245,6 +261,16 @@ func TestClassifyPHPBakPlaceholderDegradation(t *testing.T) {
 		{"empty define value", "<?php\ndefine('DB_PASSWORD','');\n", levelCandidate},
 		{"placeholder plus real cred define", "<?php\ndefine('DB_PASSWORD','changeme');\ndefine('API_KEY','ANPU_FIXTURE_CANARY_PW');\n", levelConfirmed},
 		{"unparseable constant RHS keeps name leg", "<?php\ndefine('DB_PASSWORD', SOME_CONST);\n", levelConfirmed},
+		// Fix round B1: ordinary multi-line formatting must extract
+		// body-wide exactly like single-line (values are looked up in
+		// body-wide maps by name, first occurrence per name).
+		{"multi-line define placeholder", "<?php\ndefine('DB_PASSWORD',\n'changeme');\n", levelCandidate},
+		{"multi-line defines both creds placeholder", "<?php\ndefine('DB_PASSWORD',\n'changeme');\ndefine('API_KEY',\n'your-api-key-here');\n", levelCandidate},
+		{"multi-line define real canary", "<?php\ndefine('DB_PASSWORD',\n'ANPU_FIXTURE_CANARY_PW');\n", levelConfirmed},
+		{"define name on own line placeholder", "<?php\ndefine(\n'DB_PASSWORD',\n'changeme');\n", levelCandidate},
+		{"multi-line $db_pass assignment placeholder", "<?php\n$db_pass =\n'changeme';\n", levelCandidate},
+		{"multi-line $db_pass assignment real", "<?php\n$db_pass =\n'ANPU_FIXTURE_CANARY_PW';\n", levelConfirmed},
+		{"tabs and spaces define placeholder", "<?php\ndefine(  'DB_PASSWORD'  ,\t'changeme' );\n", levelCandidate},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -45,12 +45,18 @@ var (
 	// Value-aware PHP legs (#144): capture the define() constant name
 	// (group 1 single-quoted / 2 double-quoted) and its quoted second
 	// argument (group 3 / 4), plus $var assignment names (group 1) with
-	// quoted RHS values (group 2 / 3). RE2 has no backreferences, so
-	// quote styles are alternations; an escaped quote inside a value
+	// quoted RHS values (group 2 / 3). These run BODY-WIDE with \s*
+	// (RE2 \s includes newlines), so ordinary multi-line formatting
+	// (define('DB_PASSWORD',\n'changeme')) extracts the same pair as
+	// single-line (fix round B1). RE2 has no backreferences, so quote
+	// styles are alternations; an escaped quote inside a value
 	// truncates it at that quote (a documented extraction limit — see
-	// classifyPHPBak).
-	phpDefineValueRe = regexp.MustCompile(`(?i)\bdefine[ \t]*\([ \t]*(?:'([A-Za-z_][A-Za-z0-9_]*)'|"([A-Za-z_][A-Za-z0-9_]*)")[ \t]*,[ \t]*(?:'([^']*)'|"([^"]*)")`)
-	phpAssignValueRe = regexp.MustCompile(`\$([A-Za-z_][A-Za-z0-9_]*)[ \t]*(?:\[[^\]]*\])?[ \t]*=[ \t]*(?:'([^']*)'|"([^"]*)")`)
+	// classifyPHPBak). The name-only patterns extract constant/var
+	// names touched by one (line-gated) config line for map lookup.
+	phpDefineValueRe = regexp.MustCompile(`(?i)\bdefine\s*\(\s*(?:'([A-Za-z_][A-Za-z0-9_]*)'|"([A-Za-z_][A-Za-z0-9_]*)")\s*,\s*(?:'([^']*)'|"([^"]*)")`)
+	phpAssignValueRe = regexp.MustCompile(`\$([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]*\])?\s*=\s*(?:'([^']*)'|"([^"]*)")`)
+	phpDefineNameRe  = regexp.MustCompile(`(?i)\bdefine\s*\(\s*(?:'([A-Za-z_][A-Za-z0-9_]*)'|"([A-Za-z_][A-Za-z0-9_]*)")`)
+	phpAssignNameRe  = regexp.MustCompile(`\$([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]*\])?\s*=`)
 )
 
 // sensitiveEnvKeySubstrings mark a key name as credential-like. Key
@@ -349,49 +355,135 @@ func altSubmatch(s string, idx []int, single, dbl int) (string, bool) {
 	return "", false
 }
 
+// phpBodyWideQuotedValues builds the #144 value maps once per
+// classifyPHPBak call (fix round B1): define-constant name ->
+// quoted second-argument value, and $var name -> quoted RHS value,
+// extracted BODY-WIDE with \s* so multi-line formatting
+// (define('DB_PASSWORD',\n'changeme'), $db_pass =\n'changeme')
+// yields the same pairs as single-line. Keys are lowercased names
+// (phpCredNameRe is case-insensitive); the FIRST occurrence per name
+// wins, mirroring the AWS first-match semantics in awsCredValue.
+// Values are compared in memory only, never recorded in evidence.
+func phpBodyWideQuotedValues(body string) (defines, assigns map[string]string) {
+	defines = map[string]string{}
+	assigns = map[string]string{}
+	for _, idx := range phpDefineValueRe.FindAllStringSubmatchIndex(body, -1) {
+		name, ok := altSubmatch(body, idx, 1, 2)
+		if !ok {
+			continue
+		}
+		key := strings.ToLower(name)
+		if _, exists := defines[key]; exists {
+			continue
+		}
+		val, _ := altSubmatch(body, idx, 3, 4)
+		defines[key] = val
+	}
+	for _, idx := range phpAssignValueRe.FindAllStringSubmatchIndex(body, -1) {
+		if idx[2] < 0 {
+			continue
+		}
+		key := strings.ToLower(body[idx[2]:idx[3]])
+		if _, exists := assigns[key]; exists {
+			continue
+		}
+		val, _ := altSubmatch(body, idx, 2, 3)
+		assigns[key] = val
+	}
+	return defines, assigns
+}
+
+// credWordTokens expands each phpCredNameRe match on line to its
+// surrounding [A-Za-z0-9_] word (e.g. DB_PASSWORD on a line of its
+// own in a multi-line define). Used only when no define/assignment
+// name was extracted from the line (fix round B1).
+func credWordTokens(line string) []string {
+	var out []string
+	isTok := func(c byte) bool {
+		return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+	}
+	for _, m := range phpCredNameRe.FindAllStringIndex(line, -1) {
+		lo, hi := m[0], m[1]
+		for lo > 0 && isTok(line[lo-1]) {
+			lo--
+		}
+		for hi < len(line) && isTok(line[hi]) {
+			hi++
+		}
+		out = append(out, line[lo:hi])
+	}
+	return out
+}
+
 // phpLineCredentialLeg applies the #144 value-aware credential leg to
-// one config line (already matched by phpConfigRe and phpCredNameRe):
-// it returns earns=true when a credential-named define() second
-// argument or $var assignment carries a QUOTED non-placeholder value
-// (isPlaceholderEnvValue), and sawPlaceholder=true when at least one
-// credential-named quoted pair was placeholder-valued. When no
-// credential-named quoted value is extractable on the line (constant
-// or function-call RHS, $var RHS, concatenation, an escaped quote
-// truncating extraction, ...), the pre-#144 name-only leg is kept:
-// earns=true (behavior unchanged for unparseable values, noted here
-// deliberately — only a positively extracted placeholder suppresses
-// the leg).
-func phpLineCredentialLeg(line string) (earns, sawPlaceholder bool) {
-	foundCredValue := false
-	for _, idx := range phpDefineValueRe.FindAllStringSubmatchIndex(line, -1) {
-		name, ok := altSubmatch(line, idx, 1, 2)
-		if !ok || !phpCredNameRe.MatchString(name) {
+// one config line (already matched by phpConfigRe and phpCredNameRe),
+// consulting the BODY-WIDE value maps by credential name (fix round
+// B1) instead of extracting values from the line. Names touched by
+// the line come from define-name / $var-assignment-name patterns;
+// when neither extracts a credential name (e.g. the constant name
+// sits on its own line of a multi-line define), standalone credential
+// words on the line are consulted in both maps. It returns
+// earns=true when a touched credential-named define/assignment has a
+// quoted non-placeholder map value, and sawPlaceholder=true when at
+// least one touched credential name has a placeholder map value.
+// A touched credential name with NO quoted literal anywhere in the
+// body (constant/function-call/$var RHS, ...) keeps the pre-#144
+// name-only leg (earns=true — accepted residual, unchanged); when
+// no credential name is extractable from the line at all, the legacy
+// fallback also earns (behavior unchanged). Only a positively
+// extracted placeholder suppresses the leg.
+func phpLineCredentialLeg(line string, defineValues, assignValues map[string]string) (earns, sawPlaceholder bool) {
+	type touchedName struct {
+		name       string
+		fromAssign bool
+	}
+	var touched []touchedName
+	for _, idx := range phpDefineNameRe.FindAllStringSubmatchIndex(line, -1) {
+		if name, ok := altSubmatch(line, idx, 1, 2); ok {
+			touched = append(touched, touchedName{name, false})
+		}
+	}
+	for _, m := range phpAssignNameRe.FindAllStringSubmatch(line, -1) {
+		touched = append(touched, touchedName{m[1], true})
+	}
+	if len(touched) == 0 {
+		for _, tok := range credWordTokens(line) {
+			touched = append(touched, touchedName{tok, false})
+		}
+	}
+	credNames, sawNoValue := 0, false
+	for _, tn := range touched {
+		if !phpCredNameRe.MatchString(tn.name) {
 			continue
 		}
-		foundCredValue = true
-		val, _ := altSubmatch(line, idx, 3, 4)
+		credNames++
+		key := strings.ToLower(tn.name)
+		val, found := defineValues[key]
+		if tn.fromAssign {
+			val, found = assignValues[key]
+		} else if !found {
+			val, found = assignValues[key]
+		}
+		if !found {
+			sawNoValue = true
+			continue
+		}
 		if isPlaceholderEnvValue(val) {
 			sawPlaceholder = true
 		} else {
 			earns = true
 		}
 	}
-	for _, idx := range phpAssignValueRe.FindAllStringSubmatchIndex(line, -1) {
-		if idx[0] < 0 || !phpCredNameRe.MatchString(line[idx[2]:idx[3]]) {
-			continue
-		}
-		foundCredValue = true
-		val, _ := altSubmatch(line, idx, 2, 3)
-		if isPlaceholderEnvValue(val) {
-			sawPlaceholder = true
-		} else {
-			earns = true
-		}
+	switch {
+	case earns:
+		return true, sawPlaceholder
+	case sawNoValue:
+		return true, sawPlaceholder
+	case credNames > 0:
+		return false, sawPlaceholder
+	default:
+		return true, false
 	}
-	if foundCredValue {
-		return earns, sawPlaceholder
-	}
-	return true, false
 }
 
 // classifyPHPBak (PHP config backup served as plain text): CONFIRMED
@@ -412,11 +504,16 @@ func phpLineCredentialLeg(line string) (earns, sawPlaceholder bool) {
 // degrades CONFIRMED->candidate, never to none. Non-placeholder
 // quoted values confirm exactly as before. Pairs whose value is not
 // an extractable quoted literal keep the pre-#144 name-only leg
-// (see phpLineCredentialLeg).
+// (see phpLineCredentialLeg). Value extraction is body-wide (fix
+// round B1: multi-line defines/assignments extract like single-line,
+// first occurrence per name wins); the cfg/struct gating above stays
+// line-based. Residual: a placeholder phrase containing an escaped
+// quote truncates capture at that quote and may still confirm.
 func classifyPHPBak(body string) (contentLevel, string) {
 	if !phpOpenRe.MatchString(body) {
 		return levelNone, ""
 	}
+	defineValues, assignValues := phpBodyWideQuotedValues(body)
 	cfg := false
 	cred := false
 	placeholderCred := false
@@ -428,7 +525,7 @@ func classifyPHPBak(body string) (contentLevel, string) {
 		if !phpCredNameRe.MatchString(line) {
 			continue
 		}
-		earns, sawPlaceholder := phpLineCredentialLeg(line)
+		earns, sawPlaceholder := phpLineCredentialLeg(line, defineValues, assignValues)
 		if earns {
 			cred = true
 		}

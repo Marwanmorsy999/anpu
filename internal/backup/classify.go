@@ -116,16 +116,19 @@ var (
 	// Value-aware placeholder spans (#144): env KEY=VALUE with the
 	// value captured (group 1), define() name (groups 1/2) with its
 	// quoted/bare second argument (groups 3/4/5), and $var assignments
-	// with quoted/bare RHS values (groups 1/2/3). A match whose
+	// with quoted/bare RHS values (groups 2/3/4). A match whose
 	// captured value is a placeholder (isPlaceholderTextValue) is
 	// blanked before token matching, so tokens derived from that pair
 	// (name token, credential-name word, env key) earn nothing. RE2
 	// has no backreferences/lookahead, hence quote-style alternations
 	// and a bare-token alternative; an escaped quote truncates a
-	// quoted value at that quote.
+	// quoted value at that quote. $var spans are restricted to
+	// config-like variable names (isPhpConfigVar, mirroring the
+	// phpAssignRe token-leg filter) so benign assignments such as
+	// $foo = 'example' never blank and never count (fix round B2).
 	envKVValueRe     = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?[A-Za-z_][A-Za-z0-9_]*[ \t]*=[ \t]*(\S+)`)
 	phpDefineValueRe = regexp.MustCompile(`(?i)\bdefine\s*\(\s*(?:'([A-Za-z_][A-Za-z0-9_]*)'|"([A-Za-z_][A-Za-z0-9_]*)")\s*,\s*(?:'([^']*)'|"([^"]*)"|([^\s,\)]+))`)
-	phpAssignValueRe = regexp.MustCompile(`\$[A-Za-z_][A-Za-z0-9_]*\s*(?:\[[^\]]*\])?\s*=\s*(?:'([^']*)'|"([^"]*)"|([^\s;]+))`)
+	phpAssignValueRe = regexp.MustCompile(`\$([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]*\])?\s*=\s*(?:'([^']*)'|"([^"]*)"|([^\s;]+))`)
 )
 
 // placeholderTextValues mirrors placeholderEnvValues in
@@ -211,10 +214,26 @@ func normalizePlaceholderCandidate(v string) string {
 	return strings.Trim(v, "\"'`,;")
 }
 
+// isPhpConfigVar reports whether a $variable name is config-like,
+// mirroring the phpAssignRe token-leg filter in
+// matchTextPatternsCore (fix round B2): only config-like variables
+// earn a php-config-define token, so only they may blank a
+// placeholder span. Benign assignments ($foo, $template) never do.
+func isPhpConfigVar(name string) bool {
+	lower := strings.ToLower(name)
+	for _, sub := range phpConfigVarSubstrings {
+		if strings.Contains(lower, sub) {
+			return true
+		}
+	}
+	return false
+}
+
 // placeholderSpans finds placeholder-valued assignment spans in body
 // (envKVValueRe value group 1; phpDefineValueRe second-argument
-// groups 3/4/5; phpAssignValueRe RHS groups 1/2/3) — the value-aware
-// extraction for the backup suffix/gz text families (#144).
+// groups 3/4/5; phpAssignValueRe RHS groups 2/3/4, config-like $var
+// names only) — the value-aware extraction for the backup suffix/gz
+// text families (#144).
 func placeholderSpans(body string) []placeholderPairSpan {
 	var spans []placeholderPairSpan
 	consider := func(idx []int, groups ...int) {
@@ -233,7 +252,10 @@ func placeholderSpans(body string) []placeholderPairSpan {
 		consider(idx, 3, 4, 5)
 	}
 	for _, idx := range phpAssignValueRe.FindAllStringSubmatchIndex(body, -1) {
-		consider(idx, 1, 2, 3)
+		if idx[2] < 0 || !isPhpConfigVar(body[idx[2]:idx[3]]) {
+			continue
+		}
+		consider(idx, 2, 3, 4)
 	}
 	return spans
 }
@@ -392,13 +414,16 @@ func classifyGz(body []byte) classification {
 		return classification{levelConfirmed, "gzip", ev + fmt.Sprintf("; text pattern families: %s (%d distinct token(s))", strings.Join(m.families, ", "), len(m.tokens))}
 	case len(m.families) >= 1:
 		note := ""
-		if m.hasPlaceholder {
+		if m.hasPlaceholder && m.preBlankHasFamily {
 			note = "; placeholder-valued assignment token(s) excluded"
 		}
 		return classification{levelCandidate, "gzip", ev + fmt.Sprintf("; text pattern families: %s (%d distinct token(s), insufficient for confirmation)%s", strings.Join(m.families, ", "), len(m.tokens), note)}
 	default:
+		// Gzip proof yields at least a candidate either way; the
+		// placeholder note (and any tier reasoning) is gated by the
+		// B2 pre-blank guard, like suffix.
 		note := "; no content pattern family in decompressed prefix"
-		if m.hasPlaceholder {
+		if m.hasPlaceholder && m.preBlankHasFamily {
 			note = "; placeholder-valued assignment(s) present but earn no token"
 		}
 		return classification{levelCandidate, "gzip", ev + note}
@@ -489,11 +514,15 @@ func classifySQL(body []byte) classification {
 // via that family, and a placeholder-only env body with no remaining
 // family is still a candidate via hasPlaceholder (the file shape is
 // real; the credentials are not) — degrade CONFIRMED->candidate,
-// never silence when a pair was present.
+// never silence a genuine conversion. Fix round B2 guard: the
+// hasPlaceholder-alone candidate additionally requires
+// preBlankHasFamily (the unblanked body matched a family, i.e. was
+// at least candidate pre-blank); a benign placeholder in a body that
+// matched nothing pre-blank stays none.
 func classifySuffix(body []byte) classification {
 	m := matchTextPatterns(body)
 	if len(m.families) == 0 {
-		if m.hasPlaceholder {
+		if m.hasPlaceholder && m.preBlankHasFamily {
 			return classification{levelCandidate, "suffix-copy", "suffix-copy content patterns: placeholder-valued assignment(s) present but earn no token (values redacted, contents not printed); insufficient distinct families/tokens for confirmation"}
 		}
 		return classification{levelNone, "suffix-copy", "no source/config content pattern family in body"}
@@ -503,7 +532,7 @@ func classifySuffix(body []byte) classification {
 		return classification{levelConfirmed, "suffix-copy", ev}
 	}
 	note := "; insufficient distinct families/tokens for confirmation"
-	if m.hasPlaceholder {
+	if m.hasPlaceholder && m.preBlankHasFamily {
 		note += "; placeholder-valued assignment token(s) excluded"
 	}
 	return classification{levelCandidate, "suffix-copy", ev + note}
@@ -607,9 +636,13 @@ func hitsEvidence(hits []sqlHit) string {
 // any family — the >=2-family/>=2-token confirms() contract is
 // retained unchanged, and placeholder-only bodies degrade
 // CONFIRMED->candidate (suffix: via the remaining structural family
-// such as <?php, or via hasPlaceholder when no family remains; gz:
-// gzip proof already yields at least a candidate), never confirmation
-// and never silence when a pair was present. The SQL family is
+// such as <?php, or via hasPlaceholder when no family remains AND
+// the pre-blank body matched a family (preBlankHasFamily guard, fix
+// round B2: a benign placeholder the unblanked body never matched —
+// e.g. $foo = 'example' with no config-like token — can neither
+// blank nor manufacture a candidate); gz: gzip proof already
+// yields at least a candidate), never confirmation for a genuine
+// conversion. The SQL family is
 // unchanged: its tokens are structural phrases, not credential
 // values. Non-placeholder values (bench canaries included) are
 // untouched.
@@ -618,9 +651,16 @@ type textPatternMatch struct {
 	tokens   map[string]struct{}
 	// hasPlaceholder reports that at least one placeholder-valued
 	// assignment was blanked before matching (#144): its tokens earn
-	// nothing, but its presence is still a real file shape, so the
-	// suffix family degrades to candidate instead of silence.
+	// nothing. It may preserve a candidate tier ONLY for a genuine
+	// conversion (preBlankHasFamily, fix round B2) — never manufacture
+	// one from a benign placeholder the pre-blank body never matched.
 	hasPlaceholder bool
+	// preBlankHasFamily reports that token matching on the ORIGINAL
+	// (unblanked) body matched at least one pattern family, i.e. the
+	// pre-blank suffix level was at least candidate. The suffix
+	// hasPlaceholder-alone candidate requires this guard; without it
+	// (pre-blank none) the result stays none.
+	preBlankHasFamily bool
 }
 
 func (m textPatternMatch) confirms() bool {
@@ -646,18 +686,40 @@ var (
 	phpConfigVarSubstrings = []string{"db", "config", "secret", "pass", "api", "key", "token", "credential", "user", "host", "name", "env", "conf"}
 )
 
+// matchTextPatterns applies the #144 placeholder-token exclusion and
+// returns the post-blank match. When placeholder spans were blanked,
+// it also computes the PRE-BLANK level (core matching on the original
+// body, at most twice the bounded-body scan cost, only when spans
+// exist) and records preBlankHasFamily: hasPlaceholder may preserve a
+// candidate only when the pre-blank level was at least candidate —
+// a benign placeholder in a body that matched nothing pre-blank stays
+// none and manufactures no tier (fix round B2).
 func matchTextPatterns(body []byte) textPatternMatch {
-	// #144 value-aware extraction: blank placeholder-valued env/php
-	// pairs (whole pair, name included) first, so tokens derived from
-	// them earn nothing in ANY family below (php-config-define name,
-	// credential-name word, env key). Non-placeholder pairs and
-	// structural text are untouched; the SQL-family needles are
-	// structural phrases, never credential values, and placeholder
-	// whole-values cannot contain them. The >=2-family/>=2-token
-	// confirms() contract is unchanged.
 	blanked, hadPlaceholder := blankPlaceholderSpans(body)
-	m := textPatternMatch{tokens: map[string]struct{}{}, hasPlaceholder: hadPlaceholder}
-	body = blanked
+	if !hadPlaceholder {
+		m := matchTextPatternsCore(body)
+		m.preBlankHasFamily = len(m.families) > 0
+		return m
+	}
+	m := matchTextPatternsCore(blanked)
+	m.hasPlaceholder = true
+	pre := matchTextPatternsCore(body)
+	m.preBlankHasFamily = len(pre.families) > 0
+	return m
+}
+
+// matchTextPatternsCore is the token/family matcher over one body
+// text (already placeholder-blanked when called via
+// matchTextPatterns, or the original body for the pre-blank level).
+// #144 value-aware extraction has already happened in the blanking
+// step: tokens derived from placeholder pairs earn nothing in ANY
+// family below (php-config-define name, credential-name word, env
+// key). Non-placeholder pairs and structural text are untouched; the
+// SQL-family needles are structural phrases, never credential
+// values, and placeholder whole-values cannot contain them. The
+// >=2-family/>=2-token confirms() contract is unchanged.
+func matchTextPatternsCore(body []byte) textPatternMatch {
+	m := textPatternMatch{tokens: map[string]struct{}{}}
 	lower := strings.ToLower(string(body))
 
 	// php-open-tag: token = matched open tag.
@@ -677,12 +739,8 @@ func matchTextPatterns(body []byte) textPatternMatch {
 		phpCfg = append(phpCfg, strings.ToLower(mm[1]))
 	}
 	for _, mm := range phpAssignRe.FindAllStringSubmatch(string(body), -1) {
-		v := strings.ToLower(mm[1])
-		for _, sub := range phpConfigVarSubstrings {
-			if strings.Contains(v, sub) {
-				phpCfg = append(phpCfg, v)
-				break
-			}
+		if isPhpConfigVar(mm[1]) {
+			phpCfg = append(phpCfg, strings.ToLower(mm[1]))
 		}
 	}
 	m.add("php-config-define", phpCfg...)

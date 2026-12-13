@@ -145,7 +145,9 @@ func TestClassifyFamilies(t *testing.T) {
 		{"bz2 none html decoy", famBz2, html404, levelNone},
 		// suffix copies: >=2 content pattern families confirm
 		{"suffix confirmed php bak", famSuffix, []byte(fakePHPBak), levelConfirmed},
-		{"suffix confirmed env bak", famSuffix, []byte("APP_NAME=fake\nANPU_FAKE_API_KEY=CANARY_SECRET_VALUE\n"), levelConfirmed},
+		// APP_NAME value is a non-placeholder filler ("bench"): a
+		// placeholder value such as "fake" would earn no token (#144).
+		{"suffix confirmed env bak", famSuffix, []byte("APP_NAME=bench\nANPU_FAKE_API_KEY=CANARY_SECRET_VALUE\n"), levelConfirmed},
 		// Token independence (fix round): one token claimed by two families
 		// is one token of evidence, however many families it matches.
 		{"suffix candidate db_password alone single token", famSuffix, []byte("db_password\n"), levelCandidate},

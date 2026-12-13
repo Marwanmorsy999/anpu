@@ -37,11 +37,20 @@ var (
 	composeEnvRe      = regexp.MustCompile(`(?m)^[ \t]+environment[ \t]*:`)
 	composePortsRe    = regexp.MustCompile(`(?m)^[ \t]+ports[ \t]*:`)
 	awsSectionRe      = regexp.MustCompile(`(?mi)^[ \t]*\[[A-Za-z0-9_.\-]+\][ \t]*$`)
-	awsIDRe           = regexp.MustCompile(`(?mi)^[ \t]*aws_access_key_id[ \t]*=[ \t]*\S+`)
-	awsSecretRe       = regexp.MustCompile(`(?mi)^[ \t]*aws_secret_access_key[ \t]*=[ \t]*\S+`)
+	awsIDRe           = regexp.MustCompile(`(?mi)^[ \t]*aws_access_key_id[ \t]*=[ \t]*(\S+)`)
+	awsSecretRe       = regexp.MustCompile(`(?mi)^[ \t]*aws_secret_access_key[ \t]*=[ \t]*(\S+)`)
 	phpOpenRe         = regexp.MustCompile(`<\?php`)
 	phpConfigRe       = regexp.MustCompile(`(?i)\bdefine[ \t]*\(|\$db_(?:host|name|user|pass|password)\b|\bDB_(?:HOST|NAME|USER|PASS|PASSWORD)\b`)
 	phpCredNameRe     = regexp.MustCompile(`(?i)\b(?:DB_PASSWORD|DB_PASS|password|passwd|secret|api[_-]?key)\b`)
+	// Value-aware PHP legs (#144): capture the define() constant name
+	// (group 1 single-quoted / 2 double-quoted) and its quoted second
+	// argument (group 3 / 4), plus $var assignment names (group 1) with
+	// quoted RHS values (group 2 / 3). RE2 has no backreferences, so
+	// quote styles are alternations; an escaped quote inside a value
+	// truncates it at that quote (a documented extraction limit — see
+	// classifyPHPBak).
+	phpDefineValueRe = regexp.MustCompile(`(?i)\bdefine[ \t]*\([ \t]*(?:'([A-Za-z_][A-Za-z0-9_]*)'|"([A-Za-z_][A-Za-z0-9_]*)")[ \t]*,[ \t]*(?:'([^']*)'|"([^"]*)")`)
+	phpAssignValueRe = regexp.MustCompile(`\$([A-Za-z_][A-Za-z0-9_]*)[ \t]*(?:\[[^\]]*\])?[ \t]*=[ \t]*(?:'([^']*)'|"([^"]*)")`)
 )
 
 // sensitiveEnvKeySubstrings mark a key name as credential-like. Key
@@ -93,6 +102,12 @@ var envVarRefRe = regexp.MustCompile(`^\$[A-Za-z_][A-Za-z0-9_]*$`)
 // value). Whole-value only by design: a shaped value that merely
 // contains such a word (sk_test_..., postgres://u:example@h) is not
 // suppressed.
+//
+// Keep in sync: internal/backup/classify.go carries an intentional
+// copy of this predicate and its word set as isPlaceholderTextValue
+// (the backup text families need the same rule and no shared package
+// was introduced for it, #144). Any change here must be mirrored
+// there, and the parity tables in both packages' tests pin them.
 func isPlaceholderEnvValue(v string) bool {
 	v = strings.TrimSpace(v)
 	if v == "" {
@@ -275,25 +290,108 @@ func classifyCompose(body string) (contentLevel, string) {
 	return levelCandidate, ev
 }
 
+// awsCredValue captures the first value for re (awsIDRe/awsSecretRe)
+// and unquotes it for the placeholder predicate. Capture/compare
+// only: the value is never copied into evidence.
+func awsCredValue(re *regexp.Regexp, body string) (string, bool) {
+	m := re.FindStringSubmatch(body)
+	if m == nil {
+		return "", false
+	}
+	return strings.Trim(strings.TrimSpace(m[1]), `"'`), true
+}
+
 // classifyAWSCreds (AWS-style shared credentials INI): CONFIRMED
 // requires a profile section plus BOTH aws_access_key_id and
-// aws_secret_access_key keys. A section with one of the keys, or both
-// keys without a section, is a candidate. A bare INI section or
-// unrelated keys are no finding. Only key presence is recorded.
+// aws_secret_access_key keys with non-placeholder values (#144: the
+// captured values are tested with isPlaceholderEnvValue, so
+// ${VAR}/$VAR references count as placeholders). If either value is
+// an obvious placeholder (changeme, your-*-here, XXXX run, ...), the
+// family degrades CONFIRMED->candidate — still emitted, never none.
+// Non-placeholder values confirm exactly as before: presence legs are
+// unchanged and no AKIA-shape requirement is added (a shaped value
+// such as AKIAANPUFIXTURECANAR confirms via presence, not shape). A
+// section with one of the keys, or both keys without a section, is a
+// candidate. A bare INI section or unrelated keys are no finding.
+// Only key presence (plus the placeholder note) is recorded; values
+// are redacted.
 func classifyAWSCreds(body string) (contentLevel, string) {
 	section := awsSectionRe.MatchString(body)
-	id := awsIDRe.MatchString(body)
-	secret := awsSecretRe.MatchString(body)
+	idVal, id := awsCredValue(awsIDRe, body)
+	secretVal, secret := awsCredValue(awsSecretRe, body)
+	placeholder := (id && isPlaceholderEnvValue(idVal)) || (secret && isPlaceholderEnvValue(secretVal))
 	ev := fmt.Sprintf("AWS credentials content patterns: profile section %s; aws_access_key_id %s; aws_secret_access_key %s (values redacted)",
 		present(section), present(id), present(secret))
+	if placeholder && (id || secret) {
+		ev += "; placeholder credential value(s) present, credential leg earns no confirmation"
+	}
 	switch {
-	case section && id && secret:
+	case section && id && secret && !placeholder:
 		return levelConfirmed, ev
 	case (section && (id || secret)) || (id && secret):
 		return levelCandidate, ev
 	default:
 		return levelNone, ""
 	}
+}
+
+// altSubmatch returns the participating alternative group (single-
+// quoted group single / double-quoted group dbl) from a
+// FindAllStringSubmatchIndex result over s. Participation is tested
+// by index, so an empty quoted value still counts as found.
+func altSubmatch(s string, idx []int, single, dbl int) (string, bool) {
+	if idx[2*single] >= 0 {
+		return s[idx[2*single]:idx[2*single+1]], true
+	}
+	if idx[2*dbl] >= 0 {
+		return s[idx[2*dbl]:idx[2*dbl+1]], true
+	}
+	return "", false
+}
+
+// phpLineCredentialLeg applies the #144 value-aware credential leg to
+// one config line (already matched by phpConfigRe and phpCredNameRe):
+// it returns earns=true when a credential-named define() second
+// argument or $var assignment carries a QUOTED non-placeholder value
+// (isPlaceholderEnvValue), and sawPlaceholder=true when at least one
+// credential-named quoted pair was placeholder-valued. When no
+// credential-named quoted value is extractable on the line (constant
+// or function-call RHS, $var RHS, concatenation, an escaped quote
+// truncating extraction, ...), the pre-#144 name-only leg is kept:
+// earns=true (behavior unchanged for unparseable values, noted here
+// deliberately — only a positively extracted placeholder suppresses
+// the leg).
+func phpLineCredentialLeg(line string) (earns, sawPlaceholder bool) {
+	foundCredValue := false
+	for _, idx := range phpDefineValueRe.FindAllStringSubmatchIndex(line, -1) {
+		name, ok := altSubmatch(line, idx, 1, 2)
+		if !ok || !phpCredNameRe.MatchString(name) {
+			continue
+		}
+		foundCredValue = true
+		val, _ := altSubmatch(line, idx, 3, 4)
+		if isPlaceholderEnvValue(val) {
+			sawPlaceholder = true
+		} else {
+			earns = true
+		}
+	}
+	for _, idx := range phpAssignValueRe.FindAllStringSubmatchIndex(line, -1) {
+		if idx[0] < 0 || !phpCredNameRe.MatchString(line[idx[2]:idx[3]]) {
+			continue
+		}
+		foundCredValue = true
+		val, _ := altSubmatch(line, idx, 2, 3)
+		if isPlaceholderEnvValue(val) {
+			sawPlaceholder = true
+		} else {
+			earns = true
+		}
+	}
+	if foundCredValue {
+		return earns, sawPlaceholder
+	}
+	return true, false
 }
 
 // classifyPHPBak (PHP config backup served as plain text): CONFIRMED
@@ -305,25 +403,46 @@ func classifyAWSCreds(body string) (contentLevel, string) {
 // define without a credential name on such a line is a candidate.
 // HTML or generic text without <?php is no finding, so a .bak path
 // serving a web page never confirms.
+//
+// Value-aware credential leg (#144): credential-named define()/ $var
+// pairs whose QUOTED value (define second argument / assignment RHS)
+// is an obvious placeholder earn no credential leg (mirroring
+// classifyEnv: the pair still counts structurally via cfg, the
+// credential signal does not), so a placeholder-only PHP backup
+// degrades CONFIRMED->candidate, never to none. Non-placeholder
+// quoted values confirm exactly as before. Pairs whose value is not
+// an extractable quoted literal keep the pre-#144 name-only leg
+// (see phpLineCredentialLeg).
 func classifyPHPBak(body string) (contentLevel, string) {
 	if !phpOpenRe.MatchString(body) {
 		return levelNone, ""
 	}
 	cfg := false
 	cred := false
+	placeholderCred := false
 	for _, line := range strings.Split(body, "\n") {
 		if !phpConfigRe.MatchString(line) {
 			continue
 		}
 		cfg = true
-		if phpCredNameRe.MatchString(line) {
+		if !phpCredNameRe.MatchString(line) {
+			continue
+		}
+		earns, sawPlaceholder := phpLineCredentialLeg(line)
+		if earns {
 			cred = true
+		}
+		if sawPlaceholder {
+			placeholderCred = true
 		}
 	}
 	if !cfg {
 		return levelNone, ""
 	}
 	ev := fmt.Sprintf("PHP config content patterns: <?php present; config define/assignment present; credential-named assignment %s (values redacted)", present(cred))
+	if placeholderCred && !cred {
+		ev += "; placeholder credential value(s) earn no credential leg"
+	}
 	if cred {
 		return levelConfirmed, ev
 	}

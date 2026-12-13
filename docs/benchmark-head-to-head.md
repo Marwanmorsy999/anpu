@@ -2043,3 +2043,69 @@ fires on an HTML button.
   are unchanged by construction; CI's `Benchmark --check` remains
   the guard. Evidence for this fix is the embedded classification
   pins and sink suites above, not a fixture signal.
+
+## PR-D addendum (2026-12-13) — placeholder value-awareness for AWS/PHP/backup text families (#144)
+
+Append-only addendum; no prior section is altered. This resolves
+#144 for the three families the env guard (#145) did not cover:
+ExposedConfig AWS credentials, ExposedConfig PHP-bak defines, and
+backup suffix/single-file-gzip text families. The relay ruling
+applied throughout: a placeholder value degrades CONFIRMED →
+candidate (still emitted, never silent), and the backup
+≥2-family/≥2-token `confirms()` contract is retained with
+placeholder-token exclusion (tokens from placeholder-valued pairs
+earn nothing). The SQL family, WebConfig/Compose (structural by
+documented contract), the env family (#145), exposedgit, and all
+stage budgets (delta 0 — values are read from already-fetched
+bodies, no new probes) are unchanged.
+
+- **Fix summary.** AWS: both `aws_access_key_id` /
+  `aws_secret_access_key` values are captured (unquoted) and tested
+  with `isPlaceholderEnvValue`; either placeholder (including
+  `${VAR}`/`$VAR` references) degrades section+both-keys to
+  candidate. Non-placeholder values confirm exactly as before —
+  presence legs unchanged, no AKIA-shape requirement added. PHP-bak:
+  credential-named `define()` second arguments and `$var` assignment
+  values (quoted literals, single/double quote styles) are captured;
+  a placeholder quoted value earns no credential leg while the pair
+  still counts structurally (`<?php` + config define), so
+  placeholder-only backups are candidates. A credential-named pair
+  whose value is not an extractable quoted literal (constant,
+  function call, `$var` RHS) keeps the pre-#144 name-only leg —
+  documented in code (`phpLineCredentialLeg`). Backup suffix/gz:
+  whole placeholder-valued env/define/`$var` pairs (name included)
+  are blanked before text-pattern matching, using
+  `isPlaceholderTextValue` in `internal/backup/classify.go`, an
+  intentional exact copy of the exposedconfig predicate ("keep in
+  sync" comments on both sides; parity tables in both packages pin
+  changeme / your-*-here / XXXX / `${VAR}` / `<tpl>` / test /
+  example as placeholders and `sk_test_…` /
+  `ANPU_FIXTURE_CANARY_PW` / `password123` as non-placeholders).
+  Placeholder-only suffix bodies degrade to candidate (php via the
+  remaining `<?php` token, env via the blanked pairs themselves);
+  placeholder pairs beside ≥2 real tokens still confirm.
+- **Bench unchanged, explicitly:** every bench canary value in
+  these families is a non-placeholder whole value, so no bench
+  verdict changes by construction and CI's `Benchmark --check`
+  remains the guard: `FAKE_AWS_CREDENTIALS`
+  (`AKIAANPUFIXTURECANAR` + `ANPUFIXTURECANARYSECRETVALUE0000000000`),
+  `FAKE_PHP_CONFIG_BAK` (`DB_PASSWORD` =
+  `ANPU_FIXTURE_CANARY_PW`, `$app_secret` =
+  `ANPU_FIXTURE_CANARY_SECRET`), `FAKE_GZ_TEXT` (`DB_PASSWORD` =
+  `ANPU_FIXTURE_CANARY_PW`, `ANPU_FIXTURE_CANARY_API_KEY` =
+  `ANPU_FIXTURE_CANARY_VALUE`), and `FAKE_INDEX_PHP_BAK` (`$api_key`
+  = `ANPU_FIXTURE_CANARY_VALUE`) all confirm exactly as before.
+  Existing canary tests pass unmodified
+  (`TestConfirmedFindingsRedactedAndBudgetParity` in exposedconfig;
+  the `gz confirmed php+credential text` and suffix cases in
+  backup's classify tests). One backup unit filler changed value
+  (`APP_NAME=fake` → `APP_NAME=bench` in the suffix env-bak case):
+  `fake` is itself a placeholder word, so under the new rule that
+  pair earns no token; the case keeps its original confirmed intent
+  with a non-placeholder filler. Evidence for the placeholder
+  negatives is the fabrication-farm suites in both packages
+  (AWS placeholder/mixed → candidate, AWS shaped → confirmed, PHP
+  placeholder → candidate / canary → confirmed, backup suffix/gz
+  placeholder-only → candidate / mixed → confirmed), not a fixture
+  signal, since the bench fixture plants real-shaped canaries by
+  design.

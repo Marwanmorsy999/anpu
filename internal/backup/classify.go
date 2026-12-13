@@ -113,7 +113,155 @@ var (
 	envKVRe       = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*\S+`)
 	phpDefineRe   = regexp.MustCompile(`(?i)\bdefine\s*\(\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]`)
 	phpAssignRe   = regexp.MustCompile(`\$([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]*\])?\s*=[^=]`)
+	// Value-aware placeholder spans (#144): env KEY=VALUE with the
+	// value captured (group 1), define() name (groups 1/2) with its
+	// quoted/bare second argument (groups 3/4/5), and $var assignments
+	// with quoted/bare RHS values (groups 1/2/3). A match whose
+	// captured value is a placeholder (isPlaceholderTextValue) is
+	// blanked before token matching, so tokens derived from that pair
+	// (name token, credential-name word, env key) earn nothing. RE2
+	// has no backreferences/lookahead, hence quote-style alternations
+	// and a bare-token alternative; an escaped quote truncates a
+	// quoted value at that quote.
+	envKVValueRe     = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?[A-Za-z_][A-Za-z0-9_]*[ \t]*=[ \t]*(\S+)`)
+	phpDefineValueRe = regexp.MustCompile(`(?i)\bdefine\s*\(\s*(?:'([A-Za-z_][A-Za-z0-9_]*)'|"([A-Za-z_][A-Za-z0-9_]*)")\s*,\s*(?:'([^']*)'|"([^"]*)"|([^\s,\)]+))`)
+	phpAssignValueRe = regexp.MustCompile(`\$[A-Za-z_][A-Za-z0-9_]*\s*(?:\[[^\]]*\])?\s*=\s*(?:'([^']*)'|"([^"]*)"|([^\s;]+))`)
 )
+
+// placeholderTextValues mirrors placeholderEnvValues in
+// internal/exposedconfig/classify.go EXACTLY (keep in sync — #144).
+// Intentional copy: the backup text families need the same whole-
+// value predicate and no shared package was introduced for it.
+var placeholderTextValues = map[string]struct{}{
+	"change-me": {}, "change_me": {}, "changethis": {}, "change-this": {},
+	"change_this": {}, "replace-me": {}, "replace_me": {}, "insert-here": {},
+	"example": {}, "sample": {}, "dummy": {}, "fake": {}, "demo": {},
+	"test": {}, "testing": {}, "placeholder": {}, "todo": {}, "tbd": {},
+	"none": {}, "null": {}, "your-api-key": {}, "your_api_key": {},
+	"your-key": {}, "your-token": {}, "your-secret": {}, "your-password": {},
+}
+
+// envVarRefTextRe mirrors envVarRefRe in internal/exposedconfig
+// (keep in sync — #144).
+var envVarRefTextRe = regexp.MustCompile(`^\$[A-Za-z_][A-Za-z0-9_]*$`)
+
+// isPlaceholderTextValue mirrors isPlaceholderEnvValue in
+// internal/exposedconfig/classify.go EXACTLY — word set and logic
+// (keep in sync — #144; parity tables in both packages pin them).
+// Whole-value only: ${VAR}/$VAR refs, <angle-bracket> templates,
+// the exact placeholder words, changeme* and your-*-here
+// instructions, and runs of x's or *'s (a single x stays real).
+// Callers pass the already-unquoted value.
+func isPlaceholderTextValue(v string) bool {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return true
+	}
+	if strings.HasPrefix(v, "${") || envVarRefTextRe.MatchString(v) {
+		return true
+	}
+	if len(v) > 1 && strings.HasPrefix(v, "<") && strings.HasSuffix(v, ">") {
+		return true
+	}
+	lower := strings.ToLower(v)
+	if _, ok := placeholderTextValues[lower]; ok {
+		return true
+	}
+	if strings.HasPrefix(lower, "changeme") {
+		return true
+	}
+	if (strings.HasPrefix(lower, "your-") && strings.HasSuffix(lower, "-here")) ||
+		(strings.HasPrefix(lower, "your_") && strings.HasSuffix(lower, "_here")) {
+		return true
+	}
+	return len(lower) >= 3 && (allSameByteText(lower, 'x') || allSameByteText(lower, '*'))
+}
+
+func allSameByteText(s string, c byte) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] != c {
+			return false
+		}
+	}
+	return len(s) > 0
+}
+
+// placeholderPairSpan is one placeholder-valued assignment found in a
+// text body: the byte span of the whole pair (env KEY=VALUE line,
+// define() call through its second argument, or $var assignment
+// through its RHS value).
+type placeholderPairSpan struct {
+	start, end int
+}
+
+// altTextValue returns the first participating group among groups in
+// idx (SubmatchIndex pairs) for the given group numbers, so an empty
+// quoted value still counts as extracted.
+func altTextValue(s string, idx []int, groups ...int) (string, bool) {
+	for _, g := range groups {
+		if idx[2*g] >= 0 {
+			return s[idx[2*g]:idx[2*g+1]], true
+		}
+	}
+	return "", false
+}
+
+func normalizePlaceholderCandidate(v string) string {
+	v = strings.TrimSpace(v)
+	return strings.Trim(v, "\"'`,;")
+}
+
+// placeholderSpans finds placeholder-valued assignment spans in body
+// (envKVValueRe value group 1; phpDefineValueRe second-argument
+// groups 3/4/5; phpAssignValueRe RHS groups 1/2/3) — the value-aware
+// extraction for the backup suffix/gz text families (#144).
+func placeholderSpans(body string) []placeholderPairSpan {
+	var spans []placeholderPairSpan
+	consider := func(idx []int, groups ...int) {
+		val, ok := altTextValue(body, idx, groups...)
+		if !ok {
+			return
+		}
+		if isPlaceholderTextValue(normalizePlaceholderCandidate(val)) {
+			spans = append(spans, placeholderPairSpan{idx[0], idx[1]})
+		}
+	}
+	for _, idx := range envKVValueRe.FindAllStringSubmatchIndex(body, -1) {
+		consider(idx, 1)
+	}
+	for _, idx := range phpDefineValueRe.FindAllStringSubmatchIndex(body, -1) {
+		consider(idx, 3, 4, 5)
+	}
+	for _, idx := range phpAssignValueRe.FindAllStringSubmatchIndex(body, -1) {
+		consider(idx, 1, 2, 3)
+	}
+	return spans
+}
+
+// blankPlaceholderSpans returns body with every placeholder-pair span
+// replaced by spaces (newlines preserved), plus whether any span was
+// blanked. Blanking the whole pair — key/constant/variable name
+// included — is the #144 placeholder-token exclusion: the name token
+// and any credential-name word derived from that pair earn nothing
+// toward the >=2-family/>=2-token contract, while every other pair
+// (and structural text such as <?php) is untouched. Mixed bodies keep
+// their real tokens (pinned in the fabrication-farm tests).
+func blankPlaceholderSpans(body []byte) ([]byte, bool) {
+	spans := placeholderSpans(string(body))
+	if len(spans) == 0 {
+		return body, false
+	}
+	out := make([]byte, len(body))
+	copy(out, body)
+	for _, sp := range spans {
+		for i := sp.start; i < sp.end && i < len(out); i++ {
+			if out[i] != '\n' && out[i] != '\r' {
+				out[i] = ' '
+			}
+		}
+	}
+	return out, true
+}
 
 // classifyBody applies the per-family corroboration contract to one body.
 // It never writes to disk and never reads entry contents.
@@ -223,7 +371,9 @@ func classifyTarGz(body []byte) classification {
 // second signal is >=2 distinct text pattern families in that prefix
 // backed by >=2 distinct tokens (see matchTextPatterns — families sharing
 // their only token do not corroborate each other). One family, one
-// shared token, or a non-empty generic decompressed text, is a candidate.
+// shared token, a placeholder-only text body (#144: placeholder pair
+// tokens earn nothing, leaving at most the structural family), or a
+// non-empty generic decompressed text, is a candidate.
 func classifyGz(body []byte) classification {
 	if !bytes.HasPrefix(body, gzipMagic) {
 		return classification{levelNone, "gzip", "gzip magic absent at offset 0"}
@@ -241,9 +391,17 @@ func classifyGz(body []byte) classification {
 	case m.confirms():
 		return classification{levelConfirmed, "gzip", ev + fmt.Sprintf("; text pattern families: %s (%d distinct token(s))", strings.Join(m.families, ", "), len(m.tokens))}
 	case len(m.families) >= 1:
-		return classification{levelCandidate, "gzip", ev + fmt.Sprintf("; text pattern families: %s (%d distinct token(s), insufficient for confirmation)", strings.Join(m.families, ", "), len(m.tokens))}
+		note := ""
+		if m.hasPlaceholder {
+			note = "; placeholder-valued assignment token(s) excluded"
+		}
+		return classification{levelCandidate, "gzip", ev + fmt.Sprintf("; text pattern families: %s (%d distinct token(s), insufficient for confirmation)%s", strings.Join(m.families, ", "), len(m.tokens), note)}
 	default:
-		return classification{levelCandidate, "gzip", ev + "; no content pattern family in decompressed prefix"}
+		note := "; no content pattern family in decompressed prefix"
+		if m.hasPlaceholder {
+			note = "; placeholder-valued assignment(s) present but earn no token"
+		}
+		return classification{levelCandidate, "gzip", ev + note}
 	}
 }
 
@@ -326,16 +484,29 @@ func classifySQL(body []byte) classification {
 // PASSWORD=x counting as both credential-name and env-KV) do not
 // corroborate each other and stay candidates. A .bak serving an HTML page
 // or generic text (no family) is no finding and can never confirm.
+// Placeholder-valued pairs earn no token (#144): a placeholder-only
+// body with a remaining structural family (e.g. <?php) is a candidate
+// via that family, and a placeholder-only env body with no remaining
+// family is still a candidate via hasPlaceholder (the file shape is
+// real; the credentials are not) — degrade CONFIRMED->candidate,
+// never silence when a pair was present.
 func classifySuffix(body []byte) classification {
 	m := matchTextPatterns(body)
 	if len(m.families) == 0 {
+		if m.hasPlaceholder {
+			return classification{levelCandidate, "suffix-copy", "suffix-copy content patterns: placeholder-valued assignment(s) present but earn no token (values redacted, contents not printed); insufficient distinct families/tokens for confirmation"}
+		}
 		return classification{levelNone, "suffix-copy", "no source/config content pattern family in body"}
 	}
 	ev := fmt.Sprintf("suffix-copy content patterns: %s (%d distinct token(s); values redacted, contents not printed)", strings.Join(m.families, ", "), len(m.tokens))
 	if m.confirms() {
 		return classification{levelConfirmed, "suffix-copy", ev}
 	}
-	return classification{levelCandidate, "suffix-copy", ev + "; insufficient distinct families/tokens for confirmation"}
+	note := "; insufficient distinct families/tokens for confirmation"
+	if m.hasPlaceholder {
+		note += "; placeholder-valued assignment token(s) excluded"
+	}
+	return classification{levelCandidate, "suffix-copy", ev + note}
 }
 
 // sqlPatternHits returns the distinct SQL dump patterns present, each with
@@ -428,9 +599,28 @@ func hitsEvidence(hits []sqlHit) string {
 // The SQL/SQL.gz families do not use this matcher: their patterns are
 // already distinct keyword phrases counted as separate hits, with the
 // postgres-copy pattern requiring both of its halves to form one hit.
+//
+// Placeholder-token exclusion (#144): before matching, whole
+// placeholder-valued env/php pairs are blanked (see
+// blankPlaceholderSpans), so a pair like DB_PASSWORD=changeme or
+// define('DB_PASSWORD','your-password-here') contributes no token to
+// any family — the >=2-family/>=2-token confirms() contract is
+// retained unchanged, and placeholder-only bodies degrade
+// CONFIRMED->candidate (suffix: via the remaining structural family
+// such as <?php, or via hasPlaceholder when no family remains; gz:
+// gzip proof already yields at least a candidate), never confirmation
+// and never silence when a pair was present. The SQL family is
+// unchanged: its tokens are structural phrases, not credential
+// values. Non-placeholder values (bench canaries included) are
+// untouched.
 type textPatternMatch struct {
 	families []string
 	tokens   map[string]struct{}
+	// hasPlaceholder reports that at least one placeholder-valued
+	// assignment was blanked before matching (#144): its tokens earn
+	// nothing, but its presence is still a real file shape, so the
+	// suffix family degrades to candidate instead of silence.
+	hasPlaceholder bool
 }
 
 func (m textPatternMatch) confirms() bool {
@@ -457,8 +647,18 @@ var (
 )
 
 func matchTextPatterns(body []byte) textPatternMatch {
+	// #144 value-aware extraction: blank placeholder-valued env/php
+	// pairs (whole pair, name included) first, so tokens derived from
+	// them earn nothing in ANY family below (php-config-define name,
+	// credential-name word, env key). Non-placeholder pairs and
+	// structural text are untouched; the SQL-family needles are
+	// structural phrases, never credential values, and placeholder
+	// whole-values cannot contain them. The >=2-family/>=2-token
+	// confirms() contract is unchanged.
+	blanked, hadPlaceholder := blankPlaceholderSpans(body)
+	m := textPatternMatch{tokens: map[string]struct{}{}, hasPlaceholder: hadPlaceholder}
+	body = blanked
 	lower := strings.ToLower(string(body))
-	m := textPatternMatch{tokens: map[string]struct{}{}}
 
 	// php-open-tag: token = matched open tag.
 	var phpOpen []string

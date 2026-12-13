@@ -67,6 +67,154 @@ func runFarmBackup(t *testing.T, bodies map[string][]byte) []models.Finding {
 	return res.Findings
 }
 
+// Trap 6 (#144): suffix php body whose only tokens beyond <?php come
+// from placeholder-valued credential defines. The define/credential
+// tokens earn nothing, leaving only the php-open structural token:
+// exactly one Medium/Medium candidate at /index.php.bak, never
+// confirmed (degrade, never silence).
+func TestBackupFarmSuffixPHPPlaceholdersStayCandidate(t *testing.T) {
+	body := []byte("<?php\ndefine('DB_PASSWORD','your-password-here');\ndefine('API_KEY','changeme');\n")
+	findings := runFarmBackup(t, map[string][]byte{"/index.php.bak": body})
+	assertFarmExactlyOneCandidateAt(t, findings, "/index.php.bak")
+	got := classifyBody(famSuffix, body)
+	if got.level != levelCandidate {
+		t.Fatalf("php placeholder-only suffix: level=%v want candidate (evidence: %s)", got.level, got.evidence)
+	}
+}
+
+// Trap 7 (#144): suffix env body whose >=2 tokens come ONLY from
+// placeholder-valued credential pairs. Both env and credential-name
+// tokens are blanked, so no family remains; the placeholder pairs
+// themselves keep the tier at exactly one Medium/Medium candidate
+// at /.env.bak (documented exact tier: candidate, not none — the
+// file shape is real, the credentials are not).
+func TestBackupFarmSuffixEnvPlaceholdersStayCandidate(t *testing.T) {
+	body := []byte("DB_PASSWORD=changeme\nAPI_KEY=your-api-key-here\n")
+	findings := runFarmBackup(t, map[string][]byte{"/.env.bak": body})
+	assertFarmExactlyOneCandidateAt(t, findings, "/.env.bak")
+	got := classifyBody(famSuffix, body)
+	if got.level != levelCandidate {
+		t.Fatalf("env placeholder-only suffix: level=%v want candidate (evidence: %s)", got.level, got.evidence)
+	}
+	if !strings.Contains(got.evidence, "placeholder") {
+		t.Fatalf("evidence must record the placeholder exclusion, got: %s", got.evidence)
+	}
+}
+
+// Unit pins for the suffix placeholder-token exclusion behind traps
+// 6-7, plus the mixed-body equivalence pin: placeholder pairs earn
+// nothing, but >=2 real tokens elsewhere still CONFIRM.
+func TestClassifySuffixPlaceholderExclusion(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want contentLevel
+	}{
+		{"php placeholder defines only", "<?php\ndefine('DB_PASSWORD','your-password-here');\ndefine('API_KEY','changeme');\n", levelCandidate},
+		{"env placeholder pairs only", "DB_PASSWORD=changeme\nAPI_KEY=your-api-key-here\n", levelCandidate},
+		{"placeholder var assignment only", "<?php\n$db_password = 'changeme';\n", levelCandidate},
+		{"mixed placeholder plus real php tokens", "<?php\ndefine('DB_PASSWORD','your-password-here');\ndefine('DB_HOST','localhost');\n$api_key = 'ANPU_FIXTURE_CANARY_VALUE';\n", levelConfirmed},
+		{"mixed placeholder plus real env tokens", "DB_PASSWORD=changeme\nAPP_NAME=bench\nANPU_FIXTURE_CANARY_API_KEY=ANPU_FIXTURE_CANARY_VALUE\n", levelConfirmed},
+		{"non-placeholder php still confirms", "<?php\ndefine('DB_PASSWORD','ANPU_FIXTURE_CANARY_PW');\n", levelConfirmed},
+		{"prose without pairs stays none", strings.Repeat("ordinary prose without any modelled pattern. ", 8), levelNone},
+		// Fix round B2: benign $var placeholders manufacture nothing.
+		// $foo/$template are not config-like (no php-config token,
+		// no span blanking) and match no family pre-blank, so the
+		// suffix level stays none — never a manufactured candidate.
+		{"benign $foo placeholder", "$foo = 'example';\n", levelNone},
+		{"benign $template placeholder", "$template = 'placeholder';\n", levelNone},
+		{"benign $foo under php open", "<?php\n$foo = 'example';\n", levelCandidate},
+		// Genuine conversions still preserve candidate via the
+		// pre-blank guard: pre-blank >= candidate, post-blank below.
+		{"config-like $config placeholder alone", "$config = 'test';\n", levelCandidate},
+		{"benign env placeholders stay candidate", "APP_NAME=example\nAPP_ENV=test\n", levelCandidate},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := classifyBody(famSuffix, []byte(tc.body))
+			if got.level != tc.want {
+				t.Fatalf("%s: level=%v want %v (evidence: %s)", tc.name, got.level, tc.want, got.evidence)
+			}
+			for _, leaked := range []string{"changeme", "your-password-here", "your-api-key-here", "ANPU_FIXTURE_CANARY_VALUE", "ANPU_FIXTURE_CANARY_PW"} {
+				if strings.Contains(got.evidence, leaked) {
+					t.Fatalf("%s: evidence leaks value %q: %s", tc.name, leaked, got.evidence)
+				}
+			}
+		})
+	}
+}
+
+// Trap 8 (#144): gzip of a placeholder-only php body stays a
+// Medium/Medium candidate at /backup.gz (gzip proof yields at least
+// a candidate; placeholder tokens cannot confirm), while the
+// FAKE_GZ_TEXT-shaped bench body (non-placeholder canary values)
+// still CONFIRMS at the classify level.
+func TestBackupFarmGzPlaceholderOnlyStaysCandidate(t *testing.T) {
+	body := makeGz(t, "<?php\ndefine('DB_PASSWORD','your-password-here');\ndefine('API_KEY','changeme');\n")
+	findings := runFarmBackup(t, map[string][]byte{"/backup.gz": body})
+	assertFarmExactlyOneCandidateAt(t, findings, "/backup.gz")
+	got := classifyBody(famGz, body)
+	if got.level != levelCandidate {
+		t.Fatalf("gz placeholder-only: level=%v want candidate (evidence: %s)", got.level, got.evidence)
+	}
+	// Bench-shaped pin: FAKE_GZ_TEXT from tests/bench/server.py
+	// (DB_PASSWORD canary is a non-placeholder whole value).
+	fakeGzText := "<?php\n// FAKE fixture single-file gzip backup. Not real credentials.\n" +
+		"define('DB_PASSWORD', 'ANPU_FIXTURE_CANARY_PW');\n" +
+		"ANPU_FIXTURE_CANARY_API_KEY=ANPU_FIXTURE_CANARY_VALUE\n"
+	got = classifyBody(famGz, makeGz(t, fakeGzText))
+	if got.level != levelConfirmed {
+		t.Fatalf("gz FAKE_GZ_TEXT-shaped: level=%v want confirmed (evidence: %s)", got.level, got.evidence)
+	}
+}
+
+// Parity table for isPlaceholderTextValue (#144): mirrors
+// TestIsPlaceholderEnvValueParityTable in internal/exposedconfig
+// (keep the two predicates in sync). Whole-value only: shaped
+// values merely containing a placeholder word (sk_test_...) are
+// NOT placeholders.
+func TestIsPlaceholderTextValueParityTable(t *testing.T) {
+	cases := []struct {
+		value string
+		want  bool
+	}{
+		{"changeme", true},
+		{"your-api-key-here", true},
+		{"your-password-here", true},
+		{"XXXX", true},
+		{"${VAR}", true},
+		{"$VAR", true},
+		{"<tpl>", true},
+		{"test", true},
+		{"example", true},
+		{"sk_test_FAKEKEY000000000", false},
+		{"ANPU_FIXTURE_CANARY_PW", false},
+		{"password123", false},
+		{"AKIAANPUFIXTURECANAR", false},
+	}
+	for _, tc := range cases {
+		if got := isPlaceholderTextValue(tc.value); got != tc.want {
+			t.Fatalf("isPlaceholderTextValue(%q)=%v want %v", tc.value, got, tc.want)
+		}
+	}
+}
+
+// Trap 9 (fix round B2): benign $var placeholder assignments at
+// suffix paths manufacture no candidate. $foo/$template are not
+// config-like (no php-config-define token, no blanking span) and
+// match no pattern family pre-blank, so the pre-blank guard keeps
+// the suffix level at none (pre-PR behavior restored for these).
+// Expected tier: no finding at either path.
+func TestBackupFarmBenignVarPlaceholderNoFinding(t *testing.T) {
+	findings := runFarmBackup(t, map[string][]byte{
+		"/index.php.bak":  []byte("$foo = 'example';\n"),
+		"/config.yml.bak": []byte("$template = 'placeholder';\n"),
+	})
+	if len(findings) != 0 {
+		t.Fatalf("benign $var placeholders must yield no finding, got %+v", findings)
+	}
+}
+
 // Trap 1: /backup.zip serves a 200 text/html error/landing page.
 // classifyZip requires PK magic at offset 0, so HTML-as-.zip is no
 // finding at all. Expected tier: no finding.

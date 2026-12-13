@@ -108,6 +108,211 @@ func TestClassifyEnvPlaceholdersEarnNoCredentialLeg(t *testing.T) {
 	}
 }
 
+// assertFarmExactlyOneConfirmed is the positive counterpart of
+// assertFarmExactlyOneCandidate: exactly one High/High finding with
+// the confirmed title for path.
+func assertFarmExactlyOneConfirmed(t *testing.T, findings []models.Finding, wantTitle string) models.Finding {
+	t.Helper()
+	if len(findings) != 1 {
+		t.Fatalf("expected exactly one confirmed finding, got %+v", findings)
+	}
+	f := findings[0]
+	if f.Title != wantTitle {
+		t.Fatalf("confirmed title=%q want %q", f.Title, wantTitle)
+	}
+	if f.Severity != models.SeverityHigh || f.Confidence != models.ConfidenceHigh {
+		t.Fatalf("confirmed must be High/High, got %s/%s (%+v)", f.Severity, f.Confidence, f)
+	}
+	return f
+}
+
+// Trap 4 (#144): AWS credentials whose values are placeholders
+// (changeme for both keys) degrade CONFIRMED->candidate: the file
+// shape is real (section + both keys), so a Medium/Medium candidate
+// is still emitted — never none, never confirmed.
+func TestExposedConfigFarmAWSPlaceholdersStayCandidate(t *testing.T) {
+	body := "[default]\naws_access_key_id=changeme\naws_secret_access_key=changeme\n"
+	findings, _, _ := runBodies(t, map[string]string{"/.aws/credentials": body})
+	f := assertFarmExactlyOneCandidate(t, findings)
+	if f.Title != "Possible exposed cloud credentials (/.aws/credentials)" {
+		t.Fatalf("placeholder AWS creds must stay a candidate, got title %q", f.Title)
+	}
+	if !strings.Contains(f.Evidence.Observed, "placeholder") {
+		t.Fatalf("evidence must record the placeholder degradation, got %q", f.Evidence.Observed)
+	}
+}
+
+// Trap 5 (#144): AWS credentials with non-placeholder values confirm
+// exactly as before (presence legs unchanged, no AKIA-shape
+// requirement added). The id uses the bench canary shape
+// (FAKE_AWS_CREDENTIALS) so this also pins bench safety.
+func TestExposedConfigFarmAWSShapedStillConfirms(t *testing.T) {
+	body := "[default]\naws_access_key_id=AKIAANPUFIXTURECANAR\naws_secret_access_key=ANPUFIXTURECANARYSECRETVALUE0000000000\n"
+	findings, _, _ := runBodies(t, map[string]string{"/.aws/credentials": body})
+	assertFarmExactlyOneConfirmed(t, findings, "Exposed cloud credentials confirmed (/.aws/credentials)")
+}
+
+// Trap 6 (#144): AWS mixed values — a real shaped id but a
+// placeholder secret — degrade to candidate (either-placeholder
+// degrades; one real value alone does not confirm).
+func TestExposedConfigFarmAWSMixedPlaceholderStaysCandidate(t *testing.T) {
+	body := "[default]\naws_access_key_id=AKIAANPUFIXTURECANAR\naws_secret_access_key=changeme\n"
+	findings, _, _ := runBodies(t, map[string]string{"/.aws/credentials": body})
+	f := assertFarmExactlyOneCandidate(t, findings)
+	if f.Title != "Possible exposed cloud credentials (/.aws/credentials)" {
+		t.Fatalf("mixed AWS creds must stay a candidate, got title %q", f.Title)
+	}
+}
+
+// Unit pins for the AWS placeholder leg behind traps 4-6, including
+// ${VAR} reference values.
+func TestClassifyAWSPlaceholderDegradation(t *testing.T) {
+	p := probe{kind: kindAWSCreds}
+	cases := []struct {
+		name       string
+		body       string
+		want       contentLevel
+		wantPhNote bool
+	}{
+		{"placeholder both keys", "[default]\naws_access_key_id=changeme\naws_secret_access_key=changeme\n", levelCandidate, true},
+		{"var ref both keys", "[default]\naws_access_key_id=${AWS_ACCESS_KEY_ID}\naws_secret_access_key=$AWS_SECRET_ACCESS_KEY\n", levelCandidate, true},
+		{"shaped id and real secret", "[default]\naws_access_key_id=AKIAANPUFIXTURECANAR\naws_secret_access_key=ANPUFIXTURECANARYSECRETVALUE0000000000\n", levelConfirmed, false},
+		{"placeholder id real secret", "[default]\naws_access_key_id=your-key-here\naws_secret_access_key=realSecretValue123\n", levelCandidate, true},
+		{"real id placeholder secret", "[default]\naws_access_key_id=AKIAANPUFIXTURECANAR\naws_secret_access_key=XXXX\n", levelCandidate, true},
+		{"both placeholder values no section", "aws_access_key_id=changeme\naws_secret_access_key=changeme\n", levelCandidate, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ev := classify(p, tc.body)
+			if got != tc.want {
+				t.Fatalf("level=%v want %v (evidence %q)", got, tc.want, ev)
+			}
+			if tc.want != levelNone && ev == "" {
+				t.Fatal("non-none level must carry evidence")
+			}
+			if tc.wantPhNote && !strings.Contains(ev, "placeholder") {
+				t.Fatalf("evidence must record the placeholder degradation, got %q", ev)
+			}
+			if !tc.wantPhNote && strings.Contains(ev, "placeholder") {
+				t.Fatalf("evidence must not claim placeholder values, got %q", ev)
+			}
+		})
+	}
+}
+
+// Trap 7 (#144): PHP backup whose credential-named defines carry
+// placeholder values (second credential define also placeholder)
+// degrades to candidate: <?php + config defines are structural, the
+// credential leg earns nothing.
+func TestExposedConfigFarmPHPPlaceholdersStayCandidate(t *testing.T) {
+	body := "<?php\ndefine('DB_HOST','localhost');\ndefine('DB_PASSWORD','changeme');\ndefine('API_KEY','your-api-key-here');\n"
+	findings, _, _ := runBodies(t, map[string]string{"/config.php.bak": body})
+	f := assertFarmExactlyOneCandidate(t, findings)
+	if f.Title != "Possible exposed PHP configuration backup (/config.php.bak)" {
+		t.Fatalf("placeholder PHP creds must stay a candidate, got title %q", f.Title)
+	}
+	if !strings.Contains(f.Evidence.Observed, "placeholder") {
+		t.Fatalf("evidence must record the placeholder degradation, got %q", f.Evidence.Observed)
+	}
+}
+
+// Trap 8 (#144): a PHP credential define with the bench canary value
+// (FAKE_PHP_CONFIG_BAK shape, non-placeholder) still CONFIRMS.
+func TestExposedConfigFarmPHPRealValueStillConfirms(t *testing.T) {
+	body := "<?php\ndefine('DB_HOST','localhost');\ndefine('DB_PASSWORD','ANPU_FIXTURE_CANARY_PW');\n"
+	findings, _, _ := runBodies(t, map[string]string{"/config.php.bak": body})
+	assertFarmExactlyOneConfirmed(t, findings, "Exposed PHP configuration backup confirmed (/config.php.bak)")
+}
+
+// Trap 9 (fix round B1): multi-line formatting of placeholder
+// credential defines still degrades to an emitted candidate —
+// body-wide value extraction must not be evaded by a newline before
+// the value (single-line trap 7 shape, reformatted).
+func TestExposedConfigFarmPHPMultiLinePlaceholdersStayCandidate(t *testing.T) {
+	body := "<?php\ndefine('DB_HOST','localhost');\ndefine('DB_PASSWORD',\n'changeme');\ndefine('API_KEY',\n'your-api-key-here');\n"
+	findings, _, _ := runBodies(t, map[string]string{"/config.php.bak": body})
+	f := assertFarmExactlyOneCandidate(t, findings)
+	if f.Title != "Possible exposed PHP configuration backup (/config.php.bak)" {
+		t.Fatalf("multi-line placeholder PHP creds must stay a candidate, got title %q", f.Title)
+	}
+	if !strings.Contains(f.Evidence.Observed, "placeholder") {
+		t.Fatalf("evidence must record the placeholder degradation, got %q", f.Evidence.Observed)
+	}
+}
+
+// Unit pins for the PHP placeholder leg behind traps 7-9: $var
+// assignments, quote styles, empty values, mixed placeholder+real
+// pairs, and the documented unparseable-value fallback (a constant
+// RHS keeps the pre-#144 name-only leg).
+func TestClassifyPHPBakPlaceholderDegradation(t *testing.T) {
+	p := probe{kind: kindPHPBak}
+	cases := []struct {
+		name string
+		body string
+		want contentLevel
+	}{
+		{"placeholder define", "<?php\ndefine('DB_PASSWORD','changeme');\n", levelCandidate},
+		{"placeholder defines both creds", "<?php\ndefine('DB_PASSWORD','changeme');\ndefine('API_KEY','your-api-key-here');\n", levelCandidate},
+		{"canary define", "<?php\ndefine('DB_PASSWORD','ANPU_FIXTURE_CANARY_PW');\n", levelConfirmed},
+		{"double-quoted placeholder define", "<?php\ndefine(\"DB_PASSWORD\",\"changeme\");\n", levelCandidate},
+		{"double-quoted canary define", "<?php\ndefine(\"DB_PASSWORD\",\"ANPU_FIXTURE_CANARY_PW\");\n", levelConfirmed},
+		{"placeholder $db_pass assignment", "<?php\n$db_pass = 'changeme';\n", levelCandidate},
+		{"real $db_pass assignment", "<?php\n$db_pass = 'ANPU_FIXTURE_CANARY_PW';\n", levelConfirmed},
+		{"empty define value", "<?php\ndefine('DB_PASSWORD','');\n", levelCandidate},
+		{"placeholder plus real cred define", "<?php\ndefine('DB_PASSWORD','changeme');\ndefine('API_KEY','ANPU_FIXTURE_CANARY_PW');\n", levelConfirmed},
+		{"unparseable constant RHS keeps name leg", "<?php\ndefine('DB_PASSWORD', SOME_CONST);\n", levelConfirmed},
+		// Fix round B1: ordinary multi-line formatting must extract
+		// body-wide exactly like single-line (values are looked up in
+		// body-wide maps by name, first occurrence per name).
+		{"multi-line define placeholder", "<?php\ndefine('DB_PASSWORD',\n'changeme');\n", levelCandidate},
+		{"multi-line defines both creds placeholder", "<?php\ndefine('DB_PASSWORD',\n'changeme');\ndefine('API_KEY',\n'your-api-key-here');\n", levelCandidate},
+		{"multi-line define real canary", "<?php\ndefine('DB_PASSWORD',\n'ANPU_FIXTURE_CANARY_PW');\n", levelConfirmed},
+		{"define name on own line placeholder", "<?php\ndefine(\n'DB_PASSWORD',\n'changeme');\n", levelCandidate},
+		{"multi-line $db_pass assignment placeholder", "<?php\n$db_pass =\n'changeme';\n", levelCandidate},
+		{"multi-line $db_pass assignment real", "<?php\n$db_pass =\n'ANPU_FIXTURE_CANARY_PW';\n", levelConfirmed},
+		{"tabs and spaces define placeholder", "<?php\ndefine(  'DB_PASSWORD'  ,\t'changeme' );\n", levelCandidate},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ev := classify(p, tc.body)
+			if got != tc.want {
+				t.Fatalf("level=%v want %v (evidence %q)", got, tc.want, ev)
+			}
+		})
+	}
+}
+
+// Parity table for isPlaceholderEnvValue (#144): the backup package
+// carries an intentional copy (isPlaceholderTextValue, keep-in-sync
+// comments both sides) with the same table in its farm tests. Whole-
+// value only: shaped values merely containing a placeholder word
+// (sk_test_...) are NOT placeholders.
+func TestIsPlaceholderEnvValueParityTable(t *testing.T) {
+	cases := []struct {
+		value string
+		want  bool
+	}{
+		{"changeme", true},
+		{"your-api-key-here", true},
+		{"your-password-here", true},
+		{"XXXX", true},
+		{"${VAR}", true},
+		{"$VAR", true},
+		{"<tpl>", true},
+		{"test", true},
+		{"example", true},
+		{"sk_test_FAKEKEY000000000", false},
+		{"ANPU_FIXTURE_CANARY_PW", false},
+		{"password123", false},
+		{"AKIAANPUFIXTURECANAR", false},
+	}
+	for _, tc := range cases {
+		if got := isPlaceholderEnvValue(tc.value); got != tc.want {
+			t.Fatalf("isPlaceholderEnvValue(%q)=%v want %v", tc.value, got, tc.want)
+		}
+	}
+}
+
 // Trap 3: a benign real env file (APP_NAME, NODE_ENV, PORT only):
 // >=2 distinct pairs but no credential-shaped value and no
 // credential-like key name. Expected tier: exactly one

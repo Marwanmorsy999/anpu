@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Marwanmorsy999/anpu/internal/evidence"
 	anpuhttp "github.com/Marwanmorsy999/anpu/internal/http"
 	"github.com/Marwanmorsy999/anpu/internal/scanner"
 	"github.com/Marwanmorsy999/anpu/pkg/models"
@@ -173,15 +174,15 @@ func (d *DalfoxScanner) Run(ctx context.Context, sc *scanner.ScanContext) (scann
 	return d.runEmbedded(ctx, sc)
 }
 
-// dalfoxEmbeddedRunner issues embedded-fallback requests through the
-// guarded client, charging each one to the stage ledger exactly once
-// before it is issued (httptest hits == Ledger.Count invariant). On
-// budget exhaustion it stops issuing requests (warn-and-skip) and the
-// caller reports the completed findings.
+// dalfoxEmbeddedRunner issues embedded-fallback requests through
+// the shared evidence.Fetcher: the guarded client, charging each
+// request to the stage ledger exactly once before it is issued
+// (httptest hits == Ledger.Count invariant). On budget exhaustion
+// the fetcher stops issuing requests (warn-and-skip, mirrored into
+// budgetExhausted for the call sites below) and the caller reports
+// the completed findings.
 type dalfoxEmbeddedRunner struct {
-	ctx             context.Context
-	sc              *scanner.ScanContext
-	client          *anpuhttp.Client
+	fetcher         *evidence.Fetcher
 	budgetExhausted bool
 	panicWarnings   []string
 }
@@ -201,33 +202,12 @@ func (r *dalfoxEmbeddedRunner) safeCall(fn func() *models.Finding) (f *models.Fi
 }
 
 func (r *dalfoxEmbeddedRunner) get(rawURL string) *anpuhttp.Response {
-	if r.budgetExhausted {
+	if r.fetcher == nil {
 		return nil
 	}
-	if err := scanner.ChargeBudget(r.sc); err != nil {
-		r.budgetExhausted = true
-		return nil
-	}
-	cctx, cancel := context.WithTimeout(r.ctx, 8*time.Second)
-	defer cancel()
-	resp, err := r.client.Get(cctx, rawURL)
-	if err != nil || resp == nil {
-		return nil
-	}
+	resp, _ := r.fetcher.Get(rawURL)
+	r.budgetExhausted = r.fetcher.Exhausted
 	return resp
-}
-
-// withParamValue returns rawURL with one query parameter set to value
-// (transport URL-encoding applied by url.Values.Encode).
-func withParamValue(rawURL, param, value string) string {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return rawURL
-	}
-	q := u.Query()
-	q.Set(param, value)
-	u.RawQuery = q.Encode()
-	return u.String()
 }
 
 // corroborate runs the probe+control matrix for one parameter whose
@@ -246,7 +226,7 @@ func (r *dalfoxEmbeddedRunner) corroborate(makeURL func(value string) string, ba
 		return nil
 	}
 	tokenFor := func(role string) string {
-		return dalfoxToken("anpuX" + role[:1])
+		return evidence.Token("anpuX" + role[:1])
 	}
 	if !baselineReflected || !dalfoxConfirmableContext(baselineContext) {
 		// Candidate-only fallback (pre-corroboration behaviour): one
@@ -315,12 +295,20 @@ func (r *dalfoxEmbeddedRunner) corroborate(makeURL func(value string) string, ba
 		}
 	}
 
-	if dalfoxCorroborated(baselineReflected, baselineContext, len(reflected), controlAttempted, controlClean) {
+	// Distinct-signal count is by probe role (the templates emit one
+	// probe per role, so this equals len(reflected) today; counting
+	// roles explicitly pins the contract if a family ever repeats).
+	roles := make([]string, len(reflected))
+	for i, p := range reflected {
+		roles[i] = p.Role
+	}
+	distinct := evidence.CountDistinct(roles)
+	if dalfoxCorroborated(baselineReflected, baselineContext, distinct, controlAttempted, controlClean) {
 		f := embeddedXSSCorroboratedFinding(targetRaw, findingURL, paramIf(mined, param), baselineMarker, baselineContext, reflected, controlDesc, mined)
 		return &f
 	}
 	// Candidate: at least one payload reflected, contract incomplete.
-	f := embeddedXSSCandidateFinding(targetRaw, findingURL, paramIf(mined, param), reflected[0].Payload, baselineContext, len(reflected), controlAttempted, controlClean)
+	f := embeddedXSSCandidateFinding(targetRaw, findingURL, paramIf(mined, param), reflected[0].Payload, baselineContext, distinct, controlAttempted, controlClean)
 	return &f
 }
 
@@ -337,8 +325,8 @@ func paramIf(mined bool, param string) string {
 func (r *dalfoxEmbeddedRunner) testOneParam(sc *scanner.ScanContext, target, param string) *models.Finding {
 	// Baseline (a): benign unique marker; record whether it reflects
 	// verbatim and in which classified context.
-	marker := dalfoxToken("anpuBase")
-	resp := r.get(withParamValue(target, param, marker))
+	marker := evidence.Token("anpuBase")
+	resp := r.get(evidence.SetParam(target, param, marker))
 	baselineReflected := false
 	baselineContext := dalfoxCtxUnknown
 	if resp != nil {
@@ -348,12 +336,12 @@ func (r *dalfoxEmbeddedRunner) testOneParam(sc *scanner.ScanContext, target, par
 			baselineContext = classifyDalfoxReflectionContext(bodyLower, strings.ToLower(marker))
 		}
 	}
-	makeURL := func(value string) string { return withParamValue(target, param, value) }
+	makeURL := func(value string) string { return evidence.SetParam(target, param, value) }
 	return r.corroborate(makeURL, baselineReflected, baselineContext, marker, sc.Target.Raw, target, param, false)
 }
 
 func (d *DalfoxScanner) runEmbedded(ctx context.Context, sc *scanner.ScanContext) (result scanner.StageResult, err error) {
-	runner := &dalfoxEmbeddedRunner{ctx: ctx, sc: sc, client: d.embeddedClient()}
+	runner := &dalfoxEmbeddedRunner{fetcher: evidence.NewFetcher(ctx, sc, d.embeddedClient(), 8*time.Second)}
 	var findings []models.Finding
 	var warnings []string
 	// Last-resort stage recovery (per-parameter recovery is the norm
@@ -452,7 +440,7 @@ func (d *DalfoxScanner) mineParams(runner *dalfoxEmbeddedRunner, sc *scanner.Sca
 			canaryFor[p] = c
 			q.Set(p, c)
 		}
-		sprayURL := withParamValues(page, q)
+		sprayURL := evidence.SetParams(page, q)
 		resp := runner.get(sprayURL)
 		if resp == nil {
 			continue
@@ -471,8 +459,8 @@ func (d *DalfoxScanner) mineParams(runner *dalfoxEmbeddedRunner, sc *scanner.Sca
 			}
 			attempts++
 			baselineContext := classifyDalfoxReflectionContext(bodyLower, strings.ToLower(canaryFor[p]))
-			makeURL := func(value string) string { return withParamValue(page, p, value) }
-			findingURL := withParamValue(page, p, "<svg/onload=alert(1)>")
+			makeURL := func(value string) string { return evidence.SetParam(page, p, value) }
+			findingURL := evidence.SetParam(page, p, "<svg/onload=alert(1)>")
 			p := p
 			if f := runner.safeCall(func() *models.Finding {
 				return runner.corroborate(makeURL, true, baselineContext, canaryFor[p], sc.Target.Raw, findingURL, p, true)
@@ -482,16 +470,6 @@ func (d *DalfoxScanner) mineParams(runner *dalfoxEmbeddedRunner, sc *scanner.Sca
 		}
 	}
 	return findings
-}
-
-// withParamValues returns rawURL with its query replaced by q.
-func withParamValues(rawURL string, q url.Values) string {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return rawURL
-	}
-	u.RawQuery = q.Encode()
-	return u.String()
 }
 
 // embeddedXSSFinding builds the standard finding for the embedded

@@ -33,6 +33,8 @@ import (
 	"net"
 	"net/url"
 	"strings"
+
+	"github.com/Marwanmorsy999/anpu/internal/evidence"
 )
 
 // redirectLocationClass is the classification of a Location value.
@@ -79,15 +81,22 @@ func redirectControlValue(sentinel string) string {
 //     NOT classify as the sentinel host;
 //   - at least two DISTINCT variant families redirected to the
 //     sentinel host for the same parameter.
+//
+// The shared legs live in internal/evidence; the redirect-specific
+// eligibility (internal baseline class, sentinel control class) is
+// supplied here as BaselineOK / ControlClean.
 func redirectCorroborated(baselineAttempted bool, baselineClass redirectLocationClass, distinctFamilies int, controlAttempted bool, controlClass redirectLocationClass) bool {
-	if !baselineAttempted || distinctFamilies < 2 || !controlAttempted || controlClass == locSentinel {
-		return false
-	}
+	baselineOK := false
 	switch baselineClass {
 	case locNone, locRelative, locSameHost, locSubdomain:
-		return true
+		baselineOK = baselineAttempted
 	}
-	return false
+	return evidence.Corroborated(evidence.Legs{
+		BaselineOK:       baselineOK,
+		DistinctSignals:  distinctFamilies,
+		ControlAttempted: controlAttempted,
+		ControlClean:     controlClass != locSentinel,
+	})
 }
 
 // redirectVariant is one sentinel probe. Family is the distinctness

@@ -215,6 +215,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Marwanmorsy999/anpu/internal/evidence"
 	"github.com/Marwanmorsy999/anpu/pkg/models"
 )
 
@@ -272,12 +273,16 @@ const dalfoxMaxMinedParamsPerPage = 3
 // without HTTP). distinctSignals counts distinct probe roles
 // (primary/second/variant/double-encoded) reflected unencoded in the
 // expected context; confirmation needs at least two AND a confirmable
-// baseline context.
+// baseline context. The shared legs (eligible baseline + ≥2 distinct
+// signals + attempted clean control) live in internal/evidence; the
+// XSS-specific eligibility (confirmable context) is supplied here.
 func dalfoxCorroborated(baselineReflected bool, baselineContext string, distinctSignals int, controlAttempted, controlClean bool) bool {
-	if !baselineReflected || distinctSignals < 2 || !controlAttempted || !controlClean {
-		return false
-	}
-	return dalfoxConfirmableContext(baselineContext)
+	return evidence.Corroborated(evidence.Legs{
+		BaselineOK:       baselineReflected && dalfoxConfirmableContext(baselineContext),
+		DistinctSignals:  distinctSignals,
+		ControlAttempted: controlAttempted,
+		ControlClean:     controlClean,
+	})
 }
 
 // dalfoxConfirmableContext reports whether a baseline context can ever
@@ -1674,10 +1679,6 @@ func dalfoxControlIsInert(ctx string, primary dalfoxProbe) bool {
 		return true
 	}
 	return dalfoxEntityEncode(primary.Payload) == primary.Payload
-}
-
-func dalfoxToken(prefix string) string {
-	return fmt.Sprintf("%s%d", prefix, time.Now().UnixNano())
 }
 
 // embeddedXSSCorroboratedFinding builds the CONFIRMED finding: High

@@ -200,6 +200,26 @@ func TestDalfoxFarmEventHandlerJSEscapedQuotesStaysCandidate(t *testing.T) {
 	}
 }
 
+// Trap 9 (PR-E, test-only farm pin): double-escaped script
+// JS-string sink — the exact promoted /script-double-js shape
+// (still double-escaped, newline after the "<!--" opener,
+// var q="...") — that entity-encodes quotes before reflecting.
+// The promoted JS-double probes all carry the inner JS quote
+// raw; the entity-encoded sink reflects none of them raw, so
+// the confirmable path yields no finding, exactly like the
+// encoded JS-string sink in Trap 1 and the encoded event-handler
+// sink in Trap 6. Still never confirmed. Expected tier: no
+// finding. This pin was added for PR-E because the exact
+// promoted shape had positive confirmation coverage
+// (TestDalfoxEmbeddedConfirmedContexts) and inert-variant
+// candidate coverage, but no fabrication-farm encoded trap of
+// its own.
+func TestDalfoxFarmScriptDoubleEscapeEncodedQuotesNoFinding(t *testing.T) {
+	srv := httptest.NewServer(reflectiveHandler(stdhtml.EscapeString))
+	defer srv.Close()
+	assertFarmNoFindings(t, runDalfoxEmbedded(t, srv.URL, "/script-double-js?q=anpu"))
+}
+
 // Trap 7: marker reflected only inside a double-quoted generic
 // attribute whose value stays quoted for every probe (the sink
 // strips quote characters). Breakout payloads lose their leading

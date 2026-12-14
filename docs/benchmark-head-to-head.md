@@ -2109,3 +2109,142 @@ bodies, no new probes) are unchanged.
   placeholder-only → candidate / mixed → confirmed), not a fixture
   signal, since the bench fixture plants real-shaped canaries by
   design.
+
+## PR-E addendum (2026-12-14) — bench signals for the #146-promoted Dalfox XSS contexts
+
+Append-only addendum; no prior section is altered. This is a
+fixture/evidence-only change: no scanner logic, stage budget, or
+version is changed, and this addendum is **not** a new
+head-to-head or nuclei claim. The frozen #142 pinned-subset
+methodology above (25-signal scope-equivalent comparison,
+pinned nuclei v3.11.1 / templates v10.5.4) is untouched and
+nuclei was not re-run; the earlier scoped comparison's fixture
+digest provenance stands as recorded for that dated run.
+
+- **New fixture endpoints** (`tests/bench/server.py`, loopback
+  planted-signal fixture only; both linked from the homepage
+  like the neighbouring reflected-XSS endpoints, and reflect
+  `q` raw after the single `parse_qs` decode, exactly like
+  `/xss-attr` / `/xss-js` / `/xss-url`):
+  - `/xss-event-handler?q=` reflects inside a JS string in a
+    global handler on a normally dispatching element:
+    `<button onclick="show('{q}')">x</button>`. This copies the
+    exact #146 test shape (`/event-handler` in
+    `dalfox_xss_test.go`'s `reflectiveHandler`). Post-#148
+    dispatch correctness: `onclick` is a global/name-only
+    handler, so a `<button>` is a dispatch-correct element; no
+    svg-scoped handler (`onbegin`/`onend`/`onrepeat`/`onzoom`)
+    is used for this endpoint. Classified by the scanner as
+    `js-event-string-single`; its control is the family's
+    JS-escaped-quote variant.
+  - `/xss-double-escape?q=` reflects inside a JS string in
+    still-double-escaped script content:
+    `<script><!--<script>` + newline + `var q="{q}";</script></script>`.
+    This copies the exact #146 test shape (`/script-double-js`
+    in `reflectiveHandler`): newline immediately after the
+    `<!--` opener (past the ECMAScript Annex B single-line
+    comment line) and still-double-escaped state at the
+    marker. Classified by the scanner as
+    `script-double-escaped-js-double`; its control is the
+    entity-encoded primary.
+- **New ground-truth signals** (`tests/bench/ground-truth.yml`,
+  25 -> 27 signals; no existing entry altered, and the
+  backup-zip re-gate fields are untouched — `gate: false`,
+  `reggate_green_runs: 0`, `reggate_local_evidence_runs: 5`;
+  these PR/local runs do not count toward the weekly re-gate):
+  - `reflected-xss-event-handler` — path `/xss-event-handler`,
+    `title_contains: Reflected XSS confirmed`,
+    safe `miss-expected`, advanced `hit`. Observed
+    matched title in every evidence run: "Reflected XSS
+    confirmed at http://127.0.0.1:8901/xss-event-handler?q=anpu
+    (embedded dalfox)".
+  - `reflected-xss-double-escape` — path `/xss-double-escape`,
+    `title_contains: Reflected XSS confirmed`,
+    safe `miss-expected`, advanced `hit`. Observed matched
+    title in every evidence run: "Reflected XSS confirmed at
+    http://127.0.0.1:8901/xss-double-escape?q=anpu (embedded
+    dalfox)". Only the JS-string subkind is planted (one
+    endpoint, one reliably emitted title), so one signal covers
+    it; no separate code-position signal was added.
+  Both title rules require the CONFIRMED embedded-dalfox form,
+  mirroring `reflected-xss-attr` / `-js` / `-url`, so they
+  measure the embedded fallback path specifically.
+- **Fabrication-farm traps (verified before planting).**
+  Event-handler JS-string family: the exact `/event-handler`
+  shape already carries Trap 6
+  (`TestDalfoxFarmEventHandlerEncodedQuotesNoFinding`,
+  entity-encoded quotes -> no finding) and Trap 8
+  (`TestDalfoxFarmEventHandlerJSEscapedQuotesStaysCandidate`,
+  JS-escaped quotes -> exactly one candidate, never confirmed)
+  in `internal/integrations/fabrication_farm_test.go`, so no
+  new pin was needed there. Double-escape family: the inert
+  variants were already pinned (Trap 5's
+  `/farm-textplain-double-escape`, plus the same-line,
+  in-JS-comment, and template/select/frameset-wrapped
+  candidate-only sinks in `dalfox_xss_test.go`) and the exact
+  promoted shape had positive confirmation coverage, but it had
+  no fabrication-farm encoded trap of its own. PR-E therefore
+  adds one minimal **test-only** farm pin, flagged here as the
+  sole test-code exception in this otherwise fixture/docs PR:
+  Trap 9,
+  `TestDalfoxFarmScriptDoubleEscapeEncodedQuotesNoFinding`
+  (entity-encoded `/script-double-js` sink -> no finding,
+  never confirmed). No scanner logic was changed for it.
+- **Claim-grade evidence (5 advanced runs, local fixture).**
+  Method: the fixture was run directly with the stdlib python
+  server on loopback (`python tests/bench/server.py`; the
+  local Docker daemon was down, and the bench harness accepts
+  a directly started fixture) with `BENCH_ACCESS_LOG` set;
+  a temp-built `anpu 0.5.11` binary was run under canonical
+  isolation (empty temp `ANPU_HOME`/`GOPATH`/`GOBIN`, PATH
+  scrubbed of the host go-bin, real `HOME` preserved,
+  `ANPU_ALLOW_LOCAL_NETWORK=1` for the bench phases). Raw
+  bench JSON and the access log were kept in a temp directory
+  outside the repository. Advanced profile, 5 runs in one
+  bench invocation (`--profiles advanced --runs 5 --format
+  json`):
+
+  | Run | `reflected-xss-event-handler` | `reflected-xss-double-escape` | All 25 pre-existing signals |
+  | --- | --- | --- | --- |
+  | 1 | HIT / ok | HIT / ok | HIT / ok (25/25) |
+  | 2 | HIT / ok | HIT / ok | HIT / ok (25/25) |
+  | 3 | HIT / ok | HIT / ok | HIT / ok (25/25) |
+  | 4 | HIT / ok | HIT / ok | HIT / ok (25/25) |
+  | 5 | HIT / ok | HIT / ok | HIT / ok (25/25) |
+
+  Tally: each new signal 5/5 advanced HITs (claim-grade tier
+  for these signals, >=3/5 required); every pre-existing
+  signal's advanced verdict was `ok` in all 5 runs (no
+  regression). Findings were stable at 88 per run (53
+  confirmed / 35 unconfirmed, 58 unmatched); bench-record
+  durations were 538.8-560.9 s. The fixture access-log delta
+  for the 5 evidence runs was 14,995 lines (~2,999/run;
+  snapshotted around the invocation, diagnostic probes before
+  the snapshot excluded).
+
+- **Safe-profile invariant.** One safe bench run (1 run,
+  indicative tier for the safe profile itself):
+  `reflected-xss-event-handler` and
+  `reflected-xss-double-escape` both MISS with verdict `ok`
+  (miss-expected; the Dalfox stage does not run on safe), and
+  all other signals were likewise verdict `ok` (13 findings:
+  10 confirmed / 3 unconfirmed, 12 unmatched, 4.6 s). In that
+  run's 87-line fixture access-log delta the only requests to
+  the two new paths were crawler discovery fetches
+  (`HEAD`/`GET` with `q=anpu`); zero lines contained a probe
+  payload (`alert`), so the new signals produce zero payload
+  requests under safe, as required.
+- **Gated table.** `docs/benchmark.md` was regenerated via
+  `--refresh-docs` only (runs=1, safe+advanced, under the same
+  isolation); its provenance digest changed from
+  `sha256:b03c03443e42` to `sha256:21a6e54c2f56` (the sha256
+  of the updated `tests/bench/ground-truth.yml`, truncated to
+  12 hex characters by the renderer). The gated diff is the
+  two new rows, the advanced findings counts (82 -> 88), and
+  the provenance line. `docs/scanners.md` was deliberately
+  left untouched: it contains no fixture-signal coverage list
+  (its Dalfox section already describes both promoted context
+  families generically), so there was no factual fixture list
+  to correct. No ultra run was measured for this addendum,
+  and loopback reflection evidence does not generalize beyond
+  this fixture (no browser execution, TLS, WAF, or auth).

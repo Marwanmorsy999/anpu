@@ -11,6 +11,12 @@ Signals planted (see ground-truth.yml for the machine-readable list):
   /xss-js?q=      reflected input, unescaped, in a double-quoted
                   JavaScript string in a <script> block
   /xss-url?q=     reflected input, unescaped, in an href attribute
+  /xss-event-handler?q=
+                  reflected input, unescaped, in a JS string in a
+                  global event-handler attribute
+  /xss-double-escape?q=
+                  reflected input, unescaped, in a JS string in
+                  double-escaped <script> content
   /go?url=        302 redirect to the supplied absolute URL
   /go-backslash?target=
                   302 redirect reflecting the value raw into Location
@@ -260,6 +266,8 @@ INDEX = """<!doctype html>
 <li><a href="/xss-attr?q=anpu">attr reflection</a></li>
 <li><a href="/xss-js?q=anpu">js-string reflection</a></li>
 <li><a href="/xss-url?q=anpu">url reflection</a></li>
+<li><a href="/xss-event-handler?q=anpu">event-handler js-string reflection</a></li>
+<li><a href="/xss-double-escape?q=anpu">double-escaped script js-string reflection</a></li>
 <li><a href="/go?url=https://example.com/">redirect</a></li>
 <li><a href="/go-backslash?target=https://example.com/">backslash redirect</a></li>
 <li><a href="/go-encoded?next=https://example.com/">encoded redirect</a></li>
@@ -345,6 +353,24 @@ class Handler(BaseHTTPRequestHandler):
             # javascript:/data: schemes in q become the link target.
             body = ("<!doctype html><html><head><title>url</title></head>"
                     f'<body><a href="{q}">link</a></body></html>')
+            self._send(200, body.encode())
+        elif path == "/xss-event-handler":
+            q = qs.get("q", [""])[0]
+            # Deliberate reflection, unescaped, in a JS string inside
+            # a global event-handler attribute: onclick on a button
+            # (a normally dispatching element; not an svg-scoped
+            # handler), and a `'` in q breaks out of the JS string.
+            body = ("<!doctype html><html><head><title>event-handler</title></head>"
+                    f"<body><button onclick=\"show('{q}')\">x</button></body></html>")
+            self._send(200, body.encode())
+        elif path == "/xss-double-escape":
+            q = qs.get("q", [""])[0]
+            # Deliberate reflection, unescaped, in a JS string in
+            # double-escaped script content: still double-escaped
+            # at q, on the line after the <!-- comment opener, so
+            # a `"` in q breaks out of the JS string.
+            body = ("<!doctype html><html><head><title>double-escape</title></head>"
+                    f'<body><script><!--<script>\nvar q="{q}";</script></script></body></html>')
             self._send(200, body.encode())
         elif path == "/go":
             dest = qs.get("url", [""])[0]

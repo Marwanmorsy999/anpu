@@ -9,7 +9,9 @@
 #
 # Usage: GH_REPO=<owner/repo> bash scripts/check-ghcr-drift.sh [baseline-file]
 #   The baseline file defaults to .github/ghcr-baseline.txt. Comment (#) and
-#   blank lines in the baseline file are ignored by this script.
+#   blank lines in the baseline file are ignored by this script. The release
+#   workflow's baseline-PR automation (scripts/propose-ghcr-baseline.sh)
+#   writes this same format; keep the two scripts' parsing in sync.
 #
 # Exit semantics:
 #   0  ok — every tag verified and matching the baseline.

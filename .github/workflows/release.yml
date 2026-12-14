@@ -126,9 +126,17 @@ jobs:
   docker:
     runs-on: ubuntu-latest
     needs: release
+    # Job-level only (never workflow-level). `contents: write` was raised
+    # from `read` for this job alone: pushing the baseline proposal branch
+    # demonstrably requires it (pull-requests: write permits opening a PR
+    # for an existing branch, not creating/pushing that branch). This
+    # workflow only runs on v* tags and the proposal PR is human-merged,
+    # never auto-merged; if that elevation is declined, revert this one
+    # line and the proposal step fails closed at the push (no bogus PR).
     permissions:
-      contents: read
+      contents: write # push the baseline proposal branch (see proposal step)
       packages: write
+      pull-requests: write # open the human-merged baseline proposal PR
     env:
       # The repository path (lowercased for GHCR) and the release tag reach the
       # run: blocks only through these variables, never by direct interpolation.
@@ -219,6 +227,7 @@ jobs:
             ghcr.io/marwanmorsy999/anpu:${{ github.ref_name }}-nuclei
 
       - name: Report GHCR image digests
+        id: report-digests
         if: always()
         shell: bash
         run: |
@@ -242,12 +251,98 @@ jobs:
             fi
           }
 
+          # Single source of truth: each digest is resolved once here, for
+          # the step summary, and mirrored to step outputs. The proposal
+          # step below consumes these outputs (via env) and never
+          # re-resolves the registry, so the two cannot diverge.
           {
             echo "### GHCR image index digests"
             echo ""
             echo "| Tag | Index digest |"
             echo "|---|---|"
             for tag in latest "$version" nuclei "${version}-nuclei"; do
-              echo "| \`:${tag}\` | $(resolve_digest "$tag") |"
+              digest="$(resolve_digest "$tag")"
+              echo "| \`:${tag}\` | ${digest} |"
+              case "$tag" in
+                latest) echo "digest_latest=${digest}" >> "$GITHUB_OUTPUT" ;;
+                nuclei) echo "digest_nuclei=${digest}" >> "$GITHUB_OUTPUT" ;;
+                "${version}") echo "digest_version=${digest}" >> "$GITHUB_OUTPUT" ;;
+                "${version}-nuclei") echo "digest_version_nuclei=${digest}" >> "$GITHUB_OUTPUT" ;;
+              esac
             done
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Propose GHCR baseline update PR
+        # Human-merged proposal only: never auto-merge, never approve.
+        # scripts/propose-ghcr-baseline.sh validates every digest
+        # fail-closed (exit 2, no edits, no branch/PR) and exits 0 without
+        # edits when the baseline already matches; the open-PR check below
+        # is the second idempotency guard. Every context value reaches the
+        # run block through env: (no direct interpolation). PRs created
+        # with GITHUB_TOKEN do not trigger most workflows — accepted here
+        # (never work around with PAT secrets); a human reviews and merges.
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          BASE_BRANCH: ${{ github.event.repository.default_branch }}
+          RUN_ID: ${{ github.run_id }}
+          DIGEST_LATEST: ${{ steps.report-digests.outputs.digest_latest }}
+          DIGEST_VERSION: ${{ steps.report-digests.outputs.digest_version }}
+          DIGEST_NUCLEI: ${{ steps.report-digests.outputs.digest_nuclei }}
+          DIGEST_VERSION_NUCLEI: ${{ steps.report-digests.outputs.digest_version_nuclei }}
+        run: |
+          set -euo pipefail
+          branch="release/baseline-${VERSION_TAG}"
+          title="ci: GHCR baseline for ${VERSION_TAG}"
+          case "$branch" in
+            release/baseline-v*) ;;
+            *) echo "::error::Refusing to push unexpected branch '${branch}'."; exit 2 ;;
+          esac
+
+          # Idempotency: skip cleanly when a proposal PR for this version
+          # is already open (by deterministic head branch, else by title).
+          existing="$(gh pr list --repo "$GH_REPO" --head "$branch" --state open --json number,url --jq '.[0].url // empty')"
+          if [ -z "$existing" ]; then
+            existing="$(gh pr list --repo "$GH_REPO" --state open --search "${title} in:title" --json number,url --jq '.[0].url // empty')"
+          fi
+          if [ -n "$existing" ]; then
+            echo "Baseline proposal PR already open (${existing}); nothing to do."
+            exit 0
+          fi
+
+          # Base the proposal on the default branch tip (not the tag
+          # commit), so the PR diff is exactly the baseline edits.
+          git fetch --no-tags --depth=1 origin "$BASE_BRANCH"
+          git checkout -B "$branch" FETCH_HEAD
+
+          # Fail-closed validation + in-place edits; an already-matching
+          # baseline exits 0 here without touching the files.
+          bash scripts/propose-ghcr-baseline.sh
+
+          if git diff --quiet -- .github/ghcr-baseline.txt docs/releases.md; then
+            echo "Baseline already matches ${VERSION_TAG}; nothing to do."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- .github/ghcr-baseline.txt docs/releases.md
+          git commit -m "ci: update GHCR baseline for ${VERSION_TAG}"
+
+          {
+            echo "Automated proposal from the release workflow \`docker\` job, \"Report GHCR image digests\" step (run \`${RUN_ID}\`; single source of truth — these digests are not re-resolved)."
+            echo ""
+            echo "Source index digests for \`${VERSION_TAG}\`:"
+            echo ""
+            echo "- \`:${VERSION_TAG}\`, \`:latest\` — \`${DIGEST_VERSION}\`"
+            echo "- \`:${VERSION_TAG}-nuclei\`, \`:nuclei\` — \`${DIGEST_VERSION_NUCLEI}\`"
+            echo ""
+            echo "Updates \`.github/ghcr-baseline.txt\` (floating \`latest\`/\`nuclei\` digests plus the new version lines; existing version lines, including frozen v0.5.11, are unchanged) and adds the new \"Authoritative index digests\" table to \`docs/releases.md\` (existing/frozen sections unchanged; child-manifest digests are not auto-filled)."
+            echo ""
+            echo "Generated by the release workflow; human review required. This PR is a proposal only — never auto-merge."
+            echo ""
+            echo "Note: PRs created with \`GITHUB_TOKEN\` do not trigger most workflows, so status checks may not run on this PR. Verify the digests above against the release run summary, then merge manually."
+          } > /tmp/baseline-pr-body.md
+
+          git push origin "HEAD:refs/heads/${branch}"
+          gh pr create --repo "$GH_REPO" --base "$BASE_BRANCH" --head "$branch" --title "$title" --body-file /tmp/baseline-pr-body.md

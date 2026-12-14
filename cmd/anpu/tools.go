@@ -446,7 +446,7 @@ func isBuiltinModule(name string) bool {
 		"apiversion", "api-version", "apiconsole", "api-console",
 		"vhost", "v-host", "graphqlfp", "graphql-fp",
 		"graphqlschema", "graphql-schema", "jwtplus", "jwt-plus",
-		"sstiexpand", "ssti-expand", "nosqlexpand", "nosql-expand",
+		"ssti", "sstiexpand", "ssti-expand", "nosqlexpand", "nosql-expand",
 		"h2smuggle", "h2-smuggle", "h2fp", "h2-fp",
 		"redirectpack", "redirect-pack", "lfipack", "lfi-pack",
 		"cvepack", "cve-pack", "corsplus", "cors-plus",

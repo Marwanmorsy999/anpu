@@ -210,6 +210,36 @@ signals:
       safe: miss-expected
       advanced: hit
 
+  # Promoted Dalfox XSS contexts (#146 promotions, measured for
+  # PR-E 2026-12-14): like the three signals above, each title rule
+  # requires a CONFIRMED embedded-dalfox finding, not any XSS-titled
+  # finding from the Active engine, so they measure the embedded
+  # fallback path specifically (with an external dalfox binary
+  # installed the embedded path does not run and they MISS by design
+  # of the stage). The event-handler shape is a JS string inside a
+  # global onclick handler on a <button> (dispatch-correct under
+  # the post-#148 element x event matrix: onclick is global/
+  # name-only, no svg-scoped handler is used); the double-escape
+  # shape is a JS string in still-double-escaped script content on
+  # the line after the <!-- opener.
+  - id: reflected-xss-event-handler
+    description: /xss-event-handler?q= reflects input unescaped in a JS string in a global event-handler attribute (expect confirmed reflected XSS).
+    path: /xss-event-handler
+    match:
+      title_contains: Reflected XSS confirmed
+    profiles:
+      safe: miss-expected
+      advanced: hit
+
+  - id: reflected-xss-double-escape
+    description: /xss-double-escape?q= reflects input unescaped in a JS string in double-escaped script content after the <!-- comment line (expect confirmed reflected XSS).
+    path: /xss-double-escape
+    match:
+      title_contains: Reflected XSS confirmed
+    profiles:
+      safe: miss-expected
+      advanced: hit
+
   - id: open-redirect
     description: /go?url= 302-redirects to absolute URLs.
     path: /go

@@ -59,6 +59,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Marwanmorsy999/anpu/internal/evidence"
 	anpuhttp "github.com/Marwanmorsy999/anpu/internal/http"
 	"github.com/Marwanmorsy999/anpu/internal/scanner"
 	"github.com/Marwanmorsy999/anpu/pkg/models"
@@ -121,23 +122,24 @@ func (s *Scanner) Run(ctx context.Context, sc *scanner.ScanContext) (result scan
 		}
 	}()
 	targetHost := cleanRedirectHost(sc.Target.Host)
-	sentinel := fmt.Sprintf("anpu-%d.external.invalid", time.Now().UnixNano())
+	sentinel := evidence.SentinelHost()
 
 	// noFollow issues one GET without following redirects, so the
 	// Location header is inspected exactly and the destination is
 	// never visited. Only in-scope same-host URLs are ever requested.
-	// The charge happens before the request: a denied charge issues
+	// Requests go through the shared evidence.Fetcher (10s timeout):
+	// the charge happens before the request — a denied charge issues
 	// nothing (ledger parity), an issued request is charged exactly
-	// once even if the transport then fails.
+	// once even if the transport then fails. "attempted" keeps its
+	// historical meaning here: charged (false only on budget denial).
+	fetcher := evidence.NewFetcher(ctx, sc, s.client, 10*time.Second)
 	noFollow := func(u string) (status int, location string, attempted bool) {
-		if cerr := scanner.ChargeBudget(sc); cerr != nil {
+		resp, charged := fetcher.GetNoRedirect(u)
+		if !charged {
 			budgetExhausted = true
 			return 0, "", false
 		}
-		cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-		resp, rerr := s.client.GetNoRedirect(cctx, u)
-		if rerr != nil || resp == nil {
+		if resp == nil {
 			return 0, "", true
 		}
 		return resp.StatusCode, resp.Header.Get("Location"), true
@@ -157,7 +159,7 @@ func (s *Scanner) Run(ctx context.Context, sc *scanner.ScanContext) (result scan
 		// and must not pass the leg. Budget denial (attempted=false)
 		// still stops the stage; a transport failure merely leaves
 		// the leg unattempted, capping this parameter at candidate.
-		bStatus, bLoc, bCharged := noFollow(withParam(t.URL, param, redirectBaselineValue))
+		bStatus, bLoc, bCharged := noFollow(evidence.SetParam(t.URL, param, redirectBaselineValue))
 		if !bCharged {
 			break
 		}
@@ -168,18 +170,17 @@ func (s *Scanner) Run(ctx context.Context, sc *scanner.ScanContext) (result scan
 		// NOT land on the sentinel host. Same received-response rule
 		// as the baseline leg.
 		controlValue := redirectControlValue(sentinel)
-		cStatus, cLoc, cCharged := noFollow(withParam(t.URL, param, controlValue))
+		cStatus, cLoc, cCharged := noFollow(evidence.SetParam(t.URL, param, controlValue))
 		if !cCharged {
 			break
 		}
 		cAttempted := cStatus > 0
 		cClass := classifyRedirectLocation(cLoc, targetHost, sentinel)
 
-		familyHits := map[string]redirectHit{}
-		var familyOrder []string
+		familyHits := evidence.NewFirstHits[redirectHit]()
 		var anchor *redirectHit // first sentinel/external-other hit (candidate anchor)
 		for _, v := range redirectVariants(sentinel, targetHost) {
-			status, loc, attempted := noFollow(withParam(t.URL, param, v.Payload))
+			status, loc, attempted := noFollow(evidence.SetParam(t.URL, param, v.Payload))
 			if !attempted {
 				break
 			}
@@ -193,10 +194,7 @@ func (s *Scanner) Run(ctx context.Context, sc *scanner.ScanContext) (result scan
 			cls := classifyRedirectLocation(loc, targetHost, sentinel)
 			if cls == locSentinel {
 				h := redirectHit{variant: v, status: status, loc: loc}
-				if _, seen := familyHits[v.Family]; !seen {
-					familyOrder = append(familyOrder, v.Family)
-					familyHits[v.Family] = h
-				}
+				familyHits.Add(v.Family, h)
 				if anchor == nil {
 					h2 := h
 					anchor = &h2
@@ -207,16 +205,13 @@ func (s *Scanner) Run(ctx context.Context, sc *scanner.ScanContext) (result scan
 			}
 		}
 
-		hits := make([]redirectHit, 0, len(familyOrder))
-		for _, fam := range familyOrder {
-			hits = append(hits, familyHits[fam])
-		}
-		if redirectCorroborated(bAttempted, bClass, len(familyHits), cAttempted, cClass) {
+		hits := familyHits.Values()
+		if redirectCorroborated(bAttempted, bClass, familyHits.Len(), cAttempted, cClass) {
 			findings = append(findings, confirmedRedirectFinding(sc, t, param, sentinel, bStatus, bClass, cStatus, cClass, controlValue, hits))
 			continue
 		}
 		if anchor != nil {
-			findings = append(findings, candidateRedirectFinding(sc, t, param, sentinel, bAttempted, bStatus, bClass, cAttempted, cStatus, cClass, controlValue, *anchor, len(familyHits)))
+			findings = append(findings, candidateRedirectFinding(sc, t, param, sentinel, bAttempted, bStatus, bClass, cAttempted, cStatus, cClass, controlValue, *anchor, familyHits.Len()))
 			continue
 		}
 		if budgetExhausted {
@@ -225,7 +220,7 @@ func (s *Scanner) Run(ctx context.Context, sc *scanner.ScanContext) (result scan
 		// No external redirect observed: danger-scheme probes, as
 		// before (script schemes must never survive into Location).
 		for _, p := range dangerPayloads {
-			status, loc, attempted := noFollow(withParam(t.URL, param, p.payload))
+			status, loc, attempted := noFollow(evidence.SetParam(t.URL, param, p.payload))
 			if !attempted {
 				break
 			}
@@ -346,17 +341,6 @@ func redirectParam(raw string) string {
 		return ""
 	}
 	return names[0]
-}
-
-func withParam(raw, name, value string) string {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return raw
-	}
-	q := u.Query()
-	q.Set(name, value)
-	u.RawQuery = q.Encode()
-	return u.String()
 }
 
 func corroborationEvidence(sentinel string, bStatus int, bClass redirectLocationClass, cStatus int, cClass redirectLocationClass, controlValue string) string {

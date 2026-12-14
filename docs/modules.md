@@ -1,10 +1,10 @@
-# Module matrix — all 110 `internal/` packages
+# Module matrix — all 111 `internal/` packages
 
-Audit of the `internal/` tree originally at base commit `80db2ab44ccc082368e41e944ed6ae863d2f551a` (`origin/main`, 2026-12-10); counts and caps re-verified 2026-12-13 at `b7c37be159b810aeaf85226858372bd593ff7c48` (post-#146) — package/stage/budget counts unchanged (110 / 99 / 89 / 43). One row per package that contains `.go` files (110 of 110 directories; there are no nested or empty package directories under `internal/`). This is the companion to the [Scanner and Engine Reference](scanners.md), the [request-budget coverage map](budget-coverage.md), and the [CLI reference](cli.md).
+Audit of the `internal/` tree originally at base commit `80db2ab44ccc082368e41e944ed6ae863d2f551a` (`origin/main`, 2026-12-10); counts and caps re-verified 2026-12-13 at `b7c37be159b810aeaf85226858372bd593ff7c48` (post-#146) — package/stage/budget counts unchanged (110 / 99 / 89 / 43) at that audit; `internal/evidence` has since been added (111 packages total, stages/budgets unchanged). One row per package that contains `.go` files (111 of 111 directories; there are no nested or empty package directories under `internal/`). This is the companion to the [Scanner and Engine Reference](scanners.md), the [request-budget coverage map](budget-coverage.md), and the [CLI reference](cli.md).
 
 ## Method and definitions
 
-Sources of truth, in order: `cmd/anpu/pipeline_stages.go` (`buildPipeline`, the `Stages` literal, `nativePhase`, and the wrapper-stage loop), `cmd/anpu/modules.go` (toggle registry) plus `pkg/models/modules_byname.go` (wrapper reflection), `pkg/models/scan.go` (`ModuleConfig` and `DefaultModuleConfig`), `pkg/models/finding.go` (confidence vocabulary), `internal/scoring/scoring.go` (what counts as grade-confirmed), `internal/scanner/budget_helper.go` (budget ledger), and `docs/scanners.md` / `docs/budget-coverage.md` for engine claims. Wiring was verified with `go list -deps ./cmd/anpu` (it lists all 110 internal packages) and a non-test-Go import scan of every `.go` file in the repository.
+Sources of truth, in order: `cmd/anpu/pipeline_stages.go` (`buildPipeline`, the `Stages` literal, `nativePhase`, and the wrapper-stage loop), `cmd/anpu/modules.go` (toggle registry) plus `pkg/models/modules_byname.go` (wrapper reflection), `pkg/models/scan.go` (`ModuleConfig` and `DefaultModuleConfig`), `pkg/models/finding.go` (confidence vocabulary), `internal/scoring/scoring.go` (what counts as grade-confirmed), `internal/scanner/budget_helper.go` (budget ledger), and `docs/scanners.md` / `docs/budget-coverage.md` for engine claims. Wiring was verified with `go list -deps ./cmd/anpu` (it lists all 111 internal packages) and a non-test-Go import scan of every `.go` file in the repository.
 
 - **Category** — functional grouping defined once in the [legend](#category-legend) below; a package appears in exactly one category.
 - **Profiles / Default** — derived only from `DefaultModuleConfig` in `pkg/models/scan.go:395-528`: the base set at lines 397-441 is on for `safe` (the default profile) and carries into `advanced`/`ultra`, the additions at lines 453-514 are `advanced`+`ultra`, and lines 523-525 are `ultra` only. Aliases normalize first (`standard`→`advanced`, `deep`→`ultra`, `pkg/models/scan.go:37-47`). Wrapper toggles follow `pkg/models/modules_byname.go:88-110` (safe: only `searchsploit` on, line 18; ultra-only list at lines 22-30). `Default` means "enabled under the default `safe` profile's default config"; `--enable`/`--only`/YAML can override. Abbreviations: `safe+` = safe, advanced, ultra; `advanced+` = advanced, ultra. Support packages are always compiled in, so they read `all (support)` / `n/a (support)`.
@@ -20,14 +20,14 @@ Mixed packages resolved from code: `headers` is one package behind two stages (`
 
 ## Summary counts
 
-Total packages: **110**. Stage entries in the `buildPipeline` literal: **99**, mapping to **89** distinct packages (`headers` and `authz` back two stages each; `integrations` backs nine named stages, and also the appended wrapper stages). Every other package is support.
+Total packages: **111**. Stage entries in the `buildPipeline` literal: **99**, mapping to **89** distinct packages (`headers` and `authz` back two stages each; `integrations` backs nine named stages, and also the appended wrapper stages). Every other package is support.
 
 | Axis | Count |
 |---|---:|
 | Stage-wired packages (`stage + module`) | 89 |
-| Indirectly wired support packages | 21 |
+| Indirectly wired support packages | 22 |
 | DEAD / unwired packages | 0 |
-| Support (`n/a (support)` evidence) | 21 |
+| Support (`n/a (support)` evidence) | 22 |
 | Evidence: confirmed | 17 |
 | Evidence: confirmed* (mixed; highest tier confirmed) | 24 |
 | Evidence: capped | 48 |
@@ -45,8 +45,8 @@ Total packages: **110**. Stage entries in the `buildPipeline` literal: **99**, m
 | Active injection & differentials | 13 |
 | Secrets, dependencies & local code | 5 |
 | External integrations | 1 |
-| Platform support & workflow | 21 |
-| **Total** | **110** |
+| Platform support & workflow | 22 |
+| **Total** | **111** |
 
 ### By profile (package-level defaults)
 
@@ -58,7 +58,7 @@ Total packages: **110**. Stage entries in the `buildPipeline` literal: **99**, m
 | ultra | 1 |
 | safe+ (AuthZ); advanced+ (IDOR) | 1 |
 | mixed (per-tool) | 1 |
-| all (support) | 21 |
+| all (support) | 22 |
 
 ## Matrix
 
@@ -191,7 +191,7 @@ Total packages: **110**. Stage entries in the `buildPipeline` literal: **99**, m
 |---|---|---|---|---|---|---:|
 | `internal/integrations` | External integrations | mixed (per-tool) | off* | confirmed* | stage + module | 180 (Dalfox only) |
 
-### Platform support & workflow (21)
+### Platform support & workflow (22)
 
 | Package | Category | Profiles | Default | Evidence | Wired via | Cap |
 |---|---|---|---|---|---|---:|
@@ -202,6 +202,7 @@ Total packages: **110**. Stage entries in the `buildPipeline` literal: **99**, m
 | `internal/crawler` | Platform support & workflow | all (support) | n/a (support) | n/a (support) | indirect | — |
 | `internal/diff` | Platform support & workflow | all (support) | n/a (support) | n/a (support) | indirect | — |
 | `internal/drift` | Platform support & workflow | all (support) | n/a (support) | n/a (support) | indirect | — |
+| `internal/evidence` | Platform support & workflow | all (support) | n/a (support) | n/a (support) | indirect | — |
 | `internal/feeds` | Platform support & workflow | all (support) | n/a (support) | n/a (support) | indirect | — |
 | `internal/findings` | Platform support & workflow | all (support) | n/a (support) | n/a (support) | indirect | — |
 | `internal/fpmatch` | Platform support & workflow | all (support) | n/a (support) | n/a (support) | indirect | — |
@@ -219,11 +220,11 @@ Total packages: **110**. Stage entries in the `buildPipeline` literal: **99**, m
 
 ## DEAD / unwired shortlist
 
-**None — 0 packages.** Every one of the 110 packages has at least one non-test importer, and `go list -deps ./cmd/anpu` lists all 110 internal packages as dependencies of the binary: 89 are referenced directly by `buildPipeline` stages in `cmd/anpu/pipeline_stages.go`, and the remaining 21 (the support packages below) are imported by `cmd/anpu` command code or by stage packages. There is no package whose only references are its own tests.
+**None — 0 packages.** Every one of the 111 packages has at least one non-test importer, and `go list -deps ./cmd/anpu` lists all 111 internal packages as dependencies of the binary: 89 are referenced directly by `buildPipeline` stages in `cmd/anpu/pipeline_stages.go`, and the remaining 22 (the support packages below) are imported by `cmd/anpu` command code or by stage packages. There is no package whose only references are its own tests.
 
 ## Support / infrastructure shortlist
 
-These 21 packages are not stages; they exist to run, guard, score, store, or report the pipeline (and the non-`scan` commands). Listed one line each, with their principal non-test importer as wiring evidence:
+These 22 packages are not stages; they exist to run, guard, score, store, or report the pipeline (and the non-`scan` commands). Listed one line each, with their principal non-test importer as wiring evidence:
 
 | Package | Why it exists | Imported by (non-test) |
 |---|---|---|
@@ -234,6 +235,7 @@ These 21 packages are not stages; they exist to run, guard, score, store, or rep
 | `crawler` | Bounded same-host GET-only crawler library used by endpoint discovery (and the Katana integration) to build the endpoint list. | `internal/endpoints/discovery.go`, `internal/integrations/katana.go` |
 | `diff` | Compares two completed scans (history IDs or JSON reports) into added/removed/changed findings, endpoints, and technologies. | `cmd/anpu/diff.go`, `cmd/anpu/serve.go` |
 | `drift` | Baseline drift monitor: diffs a current report against an authorized baseline and verifies parser pins (`anpu drift`). | `cmd/anpu/drift.go` |
+| `evidence` | Shared corroboration primitives for sentinel/differential engines: ledger-charged fetching through the guarded client, nonce/sentinel generation, distinct-family counting, and the pure confirmation predicate. | `internal/integrations/dalfox.go`, `internal/redirectpack/scanner.go` |
 | `feeds` | Keyless threat-intel lookups (CISA KEV cache, EPSS, GitHub Advisories, URLhaus/ThreatFox reputation) that annotate findings (`anpu feeds`). | `cmd/anpu/doctor.go`, `cmd/anpu/feeds.go` |
 | `findings` | Finding normalization and deduplication: merges same-issue results from native/Nuclei/ZAP engines while preserving every source reference. | `cmd/anpu/scan.go`, `cmd/anpu/watch.go` |
 | `fpmatch` | Shared false-positive matching primitives (soft-404/app-shell baselines, WAF block-page vetoes, body similarity) used by exposure and active stages. | `internal/active/soft404.go`, `internal/actuator/scanner.go` |

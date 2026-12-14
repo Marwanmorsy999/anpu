@@ -169,7 +169,7 @@ Signal-level HITs hide engine-level gaps worth stating plainly:
 In the recorded run, every planted signal was detected at least once —
 there are no signal-level misses to report, which is precisely why the
 engine-level gaps above are listed instead. The benchmark's value is not
-"25/25" but the standing offer: **any future MISS cell stays published
+"27/27" but the standing offer: **any future MISS cell stays published
 here until it is fixed or explained.**
 
 Out of scope by design (never probed, never claimed): stored XSS

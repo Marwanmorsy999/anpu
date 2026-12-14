@@ -112,6 +112,7 @@ func runToolsStatus(cmd *cobra.Command) error {
 		{"GraphQLSchema", "introspection disclosure test, read-only (3 reqs)"},
 		{"JWTPlus", "observed-JWT decode: none/kid/jku/exp (1 req)"},
 		{"SSTIExpand", "SSTI 10-engine benign-math differential (24 reqs)"},
+		{"SSTI", "SSTI math-differential corroboration, confirmed-capable (48 reqs)"},
 		{"NoSQLExpand", "NoSQL operator differential, no extraction (18 reqs)"},
 		{"H2Smuggle", "H2 desync safe-subset timing, adversarial-gated (5 reqs)"},
 		{"H2FP", "H2 ALPN + H3 Alt-Svc fingerprint (1 req)"},

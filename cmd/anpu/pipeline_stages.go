@@ -83,6 +83,7 @@ import (
 	"github.com/Marwanmorsy999/anpu/internal/soap"
 	"github.com/Marwanmorsy999/anpu/internal/socialhijack"
 	"github.com/Marwanmorsy999/anpu/internal/sri"
+	"github.com/Marwanmorsy999/anpu/internal/ssti"
 	"github.com/Marwanmorsy999/anpu/internal/sstiexpand"
 	"github.com/Marwanmorsy999/anpu/internal/subdomains"
 	"github.com/Marwanmorsy999/anpu/internal/subpermute"
@@ -239,6 +240,13 @@ func buildPipeline(client *anpuhttp.Client, modules models.ModuleConfig, authzCt
 			{Label: "GraphQLSchema", Budget: 3, Enabled: modules.GraphQLSchema, Scanner: graphqlschema.New(client), SkipReason: "safe profile is passive — use --profile advanced"},
 			{Label: "JWTPlus", Enabled: modules.JWTPlus, Scanner: jwtplus.New(client)},
 			{Label: "SSTIExpand", Budget: 24, Enabled: modules.SSTIExpand, Scanner: sstiexpand.New(client), SkipReason: "safe profile is passive — use --profile advanced"},
+			// Budget 48 = corroboration worst case: 6 targets
+			// (sstiMaxTargets, ranked by template-param priority
+			// then URL, deduplicated by path+param) x 1 param x 8
+			// requests per param (baseline + 3 {{}} probes + 3 ${}
+			// probes + control). A parameter whose baseline marker
+			// does not reflect costs 1.
+			{Label: "SSTI", Budget: 48, Enabled: modules.SSTI, Scanner: ssti.New(client), SkipReason: "safe profile is passive — use --profile advanced"},
 			{Label: "NoSQLExpand", Budget: 18, Enabled: modules.NoSQLExpand, Scanner: nosqlexpand.New(client), SkipReason: "safe profile is passive — use --profile advanced"},
 			{Label: "H2Smuggle", Budget: 5, Enabled: modules.H2Smuggle, Scanner: h2smuggle.New(client), SkipReason: "safe profile is passive — use --profile advanced"},
 			{Label: "H2FP", Enabled: modules.H2FP, Scanner: h2fp.New(client)},

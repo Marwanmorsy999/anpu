@@ -2248,3 +2248,132 @@ digest provenance stands as recorded for that dated run.
   to correct. No ultra run was measured for this addendum,
   and loopback reflection evidence does not generalize beyond
   this fixture (no browser execution, TLS, WAF, or auth).
+
+## PR-F addendum (2026-12-14) — SSTI math-differential corroboration (new confirmed-capable class)
+
+Append-only addendum; no prior section is altered. This adds a new
+scanner class, `internal/ssti` (stage `SSTI`, advanced/ultra only),
+over the shared `internal/evidence` primitives merged in PR-F's
+base. It is **not** a head-to-head or nuclei claim: nuclei was not
+run, and the frozen #142 pinned-subset methodology above is
+untouched. Only the SSTI class changed; CRLF/CORS/corpus adoption
+remain separate later PRs.
+
+- **Contract (traps-first).** Per ranked parameter (6 targets × 1
+  param, redirectpack-style ranking/dedup/caps): (1) a random-marker
+  baseline with no template syntax must reflect raw verbatim and
+  contain none of the probe products — no reflection, no finding at
+  all; (2) three distinct arithmetic probes per syntax family —
+  `{{a*b}}` ×3 and `${a*b}` ×3 with per-run random 5-digit ×
+  5-digit operands (distinct 9–10 digit products) — a probe
+  evaluates iff its response contains the product and not the raw
+  expression; (3) a distinct-operand `{{a*b}}` control must be
+  attempted and contain no probe product. CONFIRMED (High/High,
+  "Server-side template injection confirmed in parameter …")
+  requires `sstiCorroborated`: the shared `evidence.Corroborated`
+  legs with the SSTI-stricter ≥3-distinct-evaluated threshold
+  (the shared threshold is ≥2; the wrapper matrix pins the
+  exactly-2 case as shared-yes/SSTI-no). Every leg is necessary and
+  relaxing any leg can only demote CONFIRMED → candidate; the
+  candidate tier (Medium/Medium, distinct title) covers 1–2
+  evaluated probes, a failed/unattempted control, or a probe
+  product in the baseline, gated on a reflected marker, so
+  evaluation evidence is never silent. **Deviation from a single
+  mixed 3-probe set, documented in code:** three probes *per
+  family* because a real engine implements one syntax family — a
+  mixed 2+1 matrix could never reach three evaluated probes on a
+  single-family engine, while either family here confirms on its
+  own three. **Budget:** 6 × 1 × 8 (baseline + 6 probes + control)
+  = 48 declared, all charged once via `evidence.Fetcher`
+  (parity-tested); a non-reflecting baseline short-circuits at 1.
+- **Fabrication farm** (`internal/ssti/fabrication_farm_test.go`,
+  every trap asserting tier plus no planted-secret leakage into any
+  finding): both-families evaluator → CONFIRMED; brace-only and
+  dollar-only evaluators → CONFIRMED on exactly their family's 3
+  probes; raw reflection only → no finding; marker not reflected →
+  no finding (baseline only); only 1 (separately only 2) probes
+  evaluate → exactly one Medium/Medium candidate; contaminated
+  control (control response carries a probe product) → candidate;
+  static page with a coincidental fixed product-like number +
+  raw reflection → no finding (the baseline-absence leg itself is
+  pinned by the wrapper matrix, since a random-product baseline
+  plant cannot be staged end to end — the baseline precedes any
+  probe); budget exhaustion mid-matrix → candidate with the
+  unattempted control recorded, warn-and-skip, hits == ledger.
+- **Fixture** (`tests/bench/server.py`, integer multiplication
+  only — the mini-evaluator cannot run arbitrary code): two
+  single-family endpoints linked from the homepage like the
+  neighbouring vectors — `/ssti-brace?q=` evaluates `{{a*b}}` and
+  reflects `${a*b}` raw; `/ssti-dollar?q=` evaluates `${a*b}` and
+  reflects `{{a*b}}` raw. Other engines also fire on these paths
+  (dalfox reflection, active `ssti-math-probe`, sstiexpand,
+  authz/rate-limit notices) — measured as unmatched findings, never
+  auto-labelled false positives.
+- **Ground truth** (`tests/bench/ground-truth.yml`, 27 -> 29
+  signals; no existing entry altered; backup-zip re-gate fields
+  untouched — `gate: false`, `reggate_green_runs: 0`; these
+  PR/local runs do not count toward the weekly re-gate):
+  `ssti-brace` (path `/ssti-brace`) and `ssti-dollar` (path
+  `/ssti-dollar`), both `title_contains: Server-side template
+  injection confirmed`, safe `miss-expected`, advanced `hit`. The
+  title rule requires the new scanner's CONFIRMED form: the active
+  rule's title ("Server-side template injection in parameter …")
+  and sstiexpand's ("SSTI evaluated (…)") do not contain it, so
+  each signal proves its syntax family confirms independently.
+  Observed matched titles in every evidence run:
+  "Server-side template injection confirmed in parameter "q" at
+  http://127.0.0.1:8901/ssti-brace?q=anpu" (and the
+  `/ssti-dollar` twin).
+- **Claim-grade evidence (5 advanced runs, local fixture).**
+  Method: fixture run directly with the stdlib python server on
+  loopback (local Docker daemon down, as in PR-E) with
+  `BENCH_ACCESS_LOG` set; temp-built `anpu 0.5.11` under canonical
+  isolation (empty temp `ANPU_HOME`/`GOPATH`/`GOBIN`, PATH scrubbed
+  of the host go-bin, real `HOME` preserved,
+  `ANPU_ALLOW_LOCAL_NETWORK=1` for the bench phases); raw bench
+  JSON and access log kept in a temp directory outside the repo.
+  Advanced, 5 runs in one bench invocation
+  (`--profiles advanced --runs 5 --format json`):
+
+  | Run | `ssti-brace` | `ssti-dollar` | All 27 pre-existing signals |
+  | --- | --- | --- | --- |
+  | 1 | HIT / ok | HIT / ok | HIT / ok (27/27) |
+  | 2 | HIT / ok | HIT / ok | HIT / ok (27/27) |
+  | 3 | HIT / ok | HIT / ok | HIT / ok (27/27) |
+  | 4 | HIT / ok | HIT / ok | HIT / ok (27/27) |
+  | 5 | HIT / ok | HIT / ok | HIT / ok (27/27) |
+
+  Tally: each new signal 5/5 advanced HITs (claim-grade tier for
+  these signals, ≥3/5 required); every pre-existing signal's
+  advanced verdict was `ok` in all 5 runs (no regression).
+  Findings stable at 97 per run (58 confirmed / 39 unconfirmed, 65
+  unmatched — the +9 vs the pre-PR-F 88/58 is the 2 new matched
+  confirmations plus 7 further unmatched findings the two new
+  endpoints attract from other engines); bench-record durations
+  526.7–549.1 s. Fixture access-log delta for the 5 evidence runs:
+  18,040 lines (~3,608/run).
+- **Safe-profile invariant.** One safe bench run (1 run, indicative
+  tier for the safe profile itself): `ssti-brace` and
+  `ssti-dollar` both MISS with verdict `ok` (miss-expected; the
+  SSTI stage does not run on safe), all other signals likewise
+  `ok` (13 findings: 10 confirmed / 3 unconfirmed, 12 unmatched —
+  unchanged from the pre-PR-F safe run). In that run's 90-line
+  fixture access-log delta the only requests to the two new paths
+  were 6 discovery fetches (`HEAD`/`GET` with `q=anpu`); zero lines
+  contained an SSTI marker or template payload, so the new signals
+  produce zero payload requests under safe, as required. The
+  profile pin is `TestSSTIProfileGating` in
+  `cmd/anpu/profile_guard_test.go` (safe off / advanced+ultra on,
+  budget 48), mirroring the Dalfox/RedirectPack precedents.
+- **Gated table.** `docs/benchmark.md` regenerated via
+  `--refresh-docs` only (runs=1, safe+advanced, same isolation;
+  plus the one-word prose count "27/27" -> "29/29" outside the
+  gated markers, following PR-E's prose-commit precedent);
+  provenance digest changed from `sha256:21a6e54c2f56` to
+  `sha256:d4dd22eebade`. The gated diff is the two new rows, the
+  advanced findings counts (88 -> 97), and the provenance line.
+  A fresh `--check` run after the refresh exits 0 ("docs/benchmark.md
+  is fresh", 97 advanced findings again). No ultra run was measured
+  for this addendum, and loopback synthetic-evaluator evidence
+  (integer multiplication in a planted mini-evaluator, not a real
+  template engine) does not generalize beyond this fixture.

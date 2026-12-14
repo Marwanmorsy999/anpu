@@ -162,6 +162,8 @@ func applyModuleToggles(mc *models.ModuleConfig, disable, enable []string) {
 			mc.JWTPlus = on
 		case "sstiexpand", "ssti-expand":
 			mc.SSTIExpand = on
+		case "ssti":
+			mc.SSTI = on
 		case "nosqlexpand", "nosql-expand":
 			mc.NoSQLExpand = on
 		case "h2smuggle", "h2-smuggle":

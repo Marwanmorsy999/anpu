@@ -123,6 +123,7 @@ func allToolsRanked() []toolInfo {
 		{"GraphQLSchema", "introspection disclosure test, read-only (3 reqs)", "advanced", 2},
 		{"JWTPlus", "observed-JWT decode: none/kid/jku/exp (1 req)", "safe", 1},
 		{"SSTIExpand", "SSTI 10-engine benign-math differential (24 reqs)", "advanced", 2},
+		{"SSTI", "SSTI math-differential corroboration, confirmed-capable (48 reqs)", "advanced", 2},
 		{"NoSQLExpand", "NoSQL operator differential, no extraction (18 reqs)", "advanced", 2},
 		{"H2Smuggle", "H2 desync safe-subset timing, adversarial-gated (5 reqs)", "advanced", 2},
 		{"H2FP", "H2 ALPN + H3 Alt-Svc fingerprint (1 req)", "safe", 1},

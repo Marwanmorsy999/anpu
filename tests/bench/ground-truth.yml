@@ -240,6 +240,35 @@ signals:
       safe: miss-expected
       advanced: hit
 
+  # New SSTI math-differential families (PR-F): each title rule
+  # requires a CONFIRMED ssti finding (random-marker baseline
+  # reflected raw and free of probe products + >=3 distinct
+  # evaluated arithmetic probes + clean distinct-operand control),
+  # not any SSTI-titled finding from the active ssti-math-probe rule
+  # ("Server-side template injection in parameter ...") or the
+  # sstiexpand pack ("SSTI evaluated (...)"). Each endpoint is a
+  # single-family evaluator (integer multiplication only): the
+  # brace endpoint confirms on its three {{a*b}} probes alone, the
+  # dollar endpoint on its three ${a*b} probes alone, so each
+  # signal proves its syntax family confirms independently.
+  - id: ssti-brace
+    description: /ssti-brace?q= evaluates {{a*b}} integer multiplication server-side (expect confirmed SSTI).
+    path: /ssti-brace
+    match:
+      title_contains: Server-side template injection confirmed
+    profiles:
+      safe: miss-expected
+      advanced: hit
+
+  - id: ssti-dollar
+    description: /ssti-dollar?q= evaluates ${a*b} integer multiplication server-side (expect confirmed SSTI).
+    path: /ssti-dollar
+    match:
+      title_contains: Server-side template injection confirmed
+    profiles:
+      safe: miss-expected
+      advanced: hit
+
   - id: open-redirect
     description: /go?url= 302-redirects to absolute URLs.
     path: /go

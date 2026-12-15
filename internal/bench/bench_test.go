@@ -30,15 +30,17 @@ func TestLoadShippedGroundTruth(t *testing.T) {
 	// families (backup-tar/-tgz/-7z/-rar/-sql/-suffix, 2026-12-10) = 25
 	// + 2 promoted Dalfox XSS contexts (#146 families, PR-E
 	// 2026-12-14: reflected-xss-event-handler,
-	// reflected-xss-double-escape) = 27.
-	if len(gt.Signals) != 27 {
-		t.Fatalf("expected 27 signals, got %d", len(gt.Signals))
+	// reflected-xss-double-escape) = 27
+	// + 2 SSTI math-differential families (PR-F 2026-12-14:
+	// ssti-brace, ssti-dollar) = 29.
+	if len(gt.Signals) != 29 {
+		t.Fatalf("expected 29 signals, got %d", len(gt.Signals))
 	}
 	ids := map[string]bool{}
 	for _, s := range gt.Signals {
 		ids[s.ID] = true
 	}
-	for _, want := range []string{"weak-headers", "exposed-env", "backup-zip", "backup-tar", "backup-tgz", "backup-7z", "backup-rar", "backup-sql", "backup-suffix", "reflected-xss", "reflected-xss-attr", "reflected-xss-js", "reflected-xss-url", "reflected-xss-event-handler", "reflected-xss-double-escape", "open-redirect", "open-redirect-backslash", "open-redirect-encoding", "open-redirect-allowlist", "exposed-env-local", "exposed-env-production", "exposed-web-config", "exposed-compose", "exposed-cloud-creds", "exposed-git", "exposed-config-bak", "exposed-php-config-bak"} {
+	for _, want := range []string{"weak-headers", "exposed-env", "backup-zip", "backup-tar", "backup-tgz", "backup-7z", "backup-rar", "backup-sql", "backup-suffix", "reflected-xss", "reflected-xss-attr", "reflected-xss-js", "reflected-xss-url", "reflected-xss-event-handler", "reflected-xss-double-escape", "open-redirect", "open-redirect-backslash", "open-redirect-encoding", "open-redirect-allowlist", "exposed-env-local", "exposed-env-production", "exposed-web-config", "exposed-compose", "exposed-cloud-creds", "exposed-git", "exposed-config-bak", "exposed-php-config-bak", "ssti-brace", "ssti-dollar"} {
 		if !ids[want] {
 			t.Fatalf("missing signal %q", want)
 		}

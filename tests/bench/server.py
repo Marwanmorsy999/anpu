@@ -17,6 +17,10 @@ Signals planted (see ground-truth.yml for the machine-readable list):
   /xss-double-escape?q=
                   reflected input, unescaped, in a JS string in
                   double-escaped <script> content
+  /ssti-brace?q=  evaluates {{a*b}} integer multiplication in q
+                  server-side (brace family only; ${...} raw)
+  /ssti-dollar?q= evaluates ${a*b} integer multiplication in q
+                  server-side (dollar family only; {{...}} raw)
   /go?url=        302 redirect to the supplied absolute URL
   /go-backslash?target=
                   302 redirect reflecting the value raw into Location
@@ -71,6 +75,7 @@ import gzip
 import io
 import json
 import os
+import re
 import sys
 import tarfile
 import threading
@@ -268,6 +273,8 @@ INDEX = """<!doctype html>
 <li><a href="/xss-url?q=anpu">url reflection</a></li>
 <li><a href="/xss-event-handler?q=anpu">event-handler js-string reflection</a></li>
 <li><a href="/xss-double-escape?q=anpu">double-escaped script js-string reflection</a></li>
+<li><a href="/ssti-brace?q=anpu">ssti brace evaluation</a></li>
+<li><a href="/ssti-dollar?q=anpu">ssti dollar evaluation</a></li>
 <li><a href="/go?url=https://example.com/">redirect</a></li>
 <li><a href="/go-backslash?target=https://example.com/">backslash redirect</a></li>
 <li><a href="/go-encoded?next=https://example.com/">encoded redirect</a></li>
@@ -278,6 +285,26 @@ INDEX = """<!doctype html>
 <form action="/comment" method="post"><input name="author" value=""><input type="submit" value="comment"></form>
 </body></html>
 """
+
+
+# SSTI mini-evaluator (fixture safety: integer multiplication ONLY —
+# it cannot evaluate arbitrary code, access files, or introspect
+# anything). Each planted endpoint enables exactly one syntax
+# family, like a real single-family template engine: the other
+# family's expressions reflect raw.
+SSTI_BRACE_RE = re.compile(r"\{\{(\d+)\*(\d+)\}\}")
+SSTI_DOLLAR_RE = re.compile(r"\$\{(\d+)\*(\d+)\}")
+
+
+def eval_ssti(value, brace=False, dollar=False):
+    def _product(match):
+        return str(int(match.group(1)) * int(match.group(2)))
+
+    if brace:
+        value = SSTI_BRACE_RE.sub(_product, value)
+    if dollar:
+        value = SSTI_DOLLAR_RE.sub(_product, value)
+    return value
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -371,6 +398,26 @@ class Handler(BaseHTTPRequestHandler):
             # a `"` in q breaks out of the JS string.
             body = ("<!doctype html><html><head><title>double-escape</title></head>"
                     f'<body><script><!--<script>\nvar q="{q}";</script></script></body></html>')
+            self._send(200, body.encode())
+        elif path == "/ssti-brace":
+            q = qs.get("q", [""])[0]
+            # Deliberate SSTI (brace family): {{a*b}} in q is
+            # evaluated server-side (integer multiplication only);
+            # ${a*b} reflects raw, like a Jinja/Twig-style engine
+            # that has no dollar syntax.
+            rendered = eval_ssti(q, brace=True)
+            body = ("<!doctype html><html><head><title>ssti-brace</title></head>"
+                    f"<body><p>Result: {rendered}</p></body></html>")
+            self._send(200, body.encode())
+        elif path == "/ssti-dollar":
+            q = qs.get("q", [""])[0]
+            # Deliberate SSTI (dollar family): ${a*b} in q is
+            # evaluated server-side (integer multiplication only);
+            # {{a*b}} reflects raw, like a Mako/FreeMarker-style
+            # engine that has no brace syntax.
+            rendered = eval_ssti(q, dollar=True)
+            body = ("<!doctype html><html><head><title>ssti-dollar</title></head>"
+                    f"<body><p>Result: {rendered}</p></body></html>")
             self._send(200, body.encode())
         elif path == "/go":
             dest = qs.get("url", [""])[0]

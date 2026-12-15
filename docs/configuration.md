@@ -96,6 +96,7 @@ modules:
   graphqlschema: true # introspection test (advanced/ultra)
   jwtplus: true       # observed-JWT analysis (safe+)
   sstiexpand: true    # SSTI 10 engines (advanced/ultra)
+  ssti: true          # SSTI math-differential corroboration (advanced/ultra, ≤48 reqs)
   nosqlexpand: true   # NoSQL differential (advanced/ultra)
   h2smuggle: true     # H2 desync safe-subset (advanced/ultra + adversarial)
   h2fp: true          # H2/H3 fingerprint (safe+)

@@ -115,6 +115,50 @@ func TestRedirectPackProfileGating(t *testing.T) {
 	}
 }
 
+// TestSSTIProfileGating pins the SSTI stage assignment: the
+// math-differential corroboration families run only on
+// advanced/ultra. Safe produces no ssti requests because the stage
+// is disabled (zero SSTI payloads), and the stage declares the
+// corroboration worst-case budget (6 targets x 8 requests).
+func TestSSTIProfileGating(t *testing.T) {
+	if models.DefaultModuleConfig(models.ProfileSafe).SSTI {
+		t.Fatal("safe profile must not enable SSTI")
+	}
+	if !models.DefaultModuleConfig(models.ProfileAdvanced).SSTI {
+		t.Fatal("advanced profile must enable SSTI")
+	}
+	if !models.DefaultModuleConfig(models.ProfileUltra).SSTI {
+		t.Fatal("ultra profile must enable SSTI")
+	}
+	for _, tc := range []struct {
+		profile models.Profile
+		enabled bool
+	}{
+		{models.ProfileSafe, false},
+		{models.ProfileAdvanced, true},
+		{models.ProfileUltra, true},
+	} {
+		mc := models.DefaultModuleConfig(tc.profile)
+		pipe := buildPipeline(anpuhttp.NewClient(), mc, models.AuthContext{}, api.Config{}, tc.profile, false, nil)
+		var saw bool
+		for _, st := range pipe.Stages {
+			if st.Label != "SSTI" {
+				continue
+			}
+			saw = true
+			if st.Enabled != tc.enabled {
+				t.Errorf("%s: SSTI stage enabled=%v want %v", tc.profile, st.Enabled, tc.enabled)
+			}
+			if st.Budget != 48 {
+				t.Errorf("%s: SSTI stage budget=%d want 48", tc.profile, st.Budget)
+			}
+		}
+		if !saw {
+			t.Fatalf("%s: SSTI stage missing from pipeline", tc.profile)
+		}
+	}
+}
+
 // TestScanDefaultProfileIsSafe ensures the --profile flag defaults to safe,
 // never ultra, so an active scan is never the default behavior.
 func TestScanDefaultProfileIsSafe(t *testing.T) {

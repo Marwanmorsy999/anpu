@@ -12,6 +12,7 @@ package crlf
 
 import (
 	cryptorand "crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
 	"net/http"
 	"strings"
@@ -65,17 +66,17 @@ func randomNonce() string {
 	if _, err := cryptorand.Read(b[:]); err == nil {
 		return hex.EncodeToString(b[:])
 	}
-	nextFallbackNonce()
-	return hex.EncodeToString([]byte{byte(fallbackNonce), byte(fallbackNonce >> 8), byte(fallbackNonce >> 16), byte(fallbackNonce >> 24), byte(time.Now().UnixNano()), byte(time.Now().UnixNano() >> 8), byte(time.Now().UnixNano() >> 16), byte(time.Now().UnixNano() >> 24)})
+	binary.LittleEndian.PutUint64(b[:], nextFallbackNonce())
+	return hex.EncodeToString(b[:])
 }
 
 // fallbackNonce backs randomNonce's crypto/rand-failure fallback.
 // Sequential use only, like the evidence.Fetcher driving the probes.
-var fallbackNonce int64
+var fallbackNonce uint64
 
-func nextFallbackNonce() int64 {
+func nextFallbackNonce() uint64 {
 	fallbackNonce++
-	return fallbackNonce*2654435761 + time.Now().UnixNano()
+	return fallbackNonce*2654435761 + uint64(time.Now().UnixNano())
 }
 
 // crlfProbeSplit reports whether respHeaders prove a split for p:

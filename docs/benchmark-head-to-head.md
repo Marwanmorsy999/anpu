@@ -2377,3 +2377,118 @@ remain separate later PRs.
   for this addendum, and loopback synthetic-evaluator evidence
   (integer multiplication in a planted mini-evaluator, not a real
   template engine) does not generalize beyond this fixture.
+
+## CRLF adoption addendum (2026-12-15) — CRLF/header-injection corroboration (new confirmed-capable class)
+
+Append-only addendum; no prior section is altered. This adds a new
+scanner class, `internal/crlf` (stage `CRLF`, advanced/ultra only),
+over the shared `internal/evidence` primitives — the SSTI (#154)
+pattern applied to CRLF only. It is **not** a head-to-head or
+nuclei claim: nuclei was not run, and the frozen pinned-subset
+methodology above is untouched. Only the CRLF class changed;
+CORS/corpus adoption remain separate later PRs.
+
+- **Contract (traps-first).** Per ranked parameter (6 targets × 1
+  param, SSTI-style ranking/dedup/caps): (1) a random-marker
+  baseline must reflect raw in the body AND carry neither probe's
+  injected header in the response headers — no marker reflection,
+  no finding at all (1 request); (2) two distinct CRLF probes,
+  value `marker\r\nX-ANPU-<nonce>: <nonce>` with crypto-random
+  per-probe nonces — a probe splits iff the response **headers**
+  (name matched case-insensitively) contain the exact header name
+  with the exact nonce value; body-only appearance never counts
+  as a split; (3) a third-distinct-nonce control of the same shape
+  must be attempted and its headers contain neither probe header
+  (the control's own nonce splitting is immaterial). CONFIRMED
+  (High/High, "CRLF injection confirmed in parameter …") requires
+  `crlfCorroborated`: the shared `evidence.Corroborated` legs
+  (baseline + ≥2 distinct splits — both probes at this matrix
+  size — + clean attempted control); every leg is necessary and
+  relaxing any leg can only demote CONFIRMED → candidate. The
+  candidate tier (Medium/Medium, distinct title) covers exactly
+  1 split, a failed/unattempted control, or a probe header in the
+  baseline, gated on ≥1 true split, so split evidence is never
+  silent. **Deliberate choice, farm-pinned:** body-only reflection
+  of the full header line with no true split emits **no finding**
+  (the baseline already proves body reflection; counting the
+  probe's body echo would fire on every safely-reflecting
+  parameter), and escaped reflection likewise emits nothing.
+  **Budget:** 6 × 1 × 4 (baseline + 2 probes + control) = 24
+  declared, all charged once via `evidence.Fetcher`
+  (parity-tested); a non-reflecting baseline short-circuits at 1.
+- **Fabrication farm** (`internal/crlf/fabrication_farm_test.go`,
+  secret canary planted in bodies and headers, asserted never
+  leaked): both-split → CONFIRMED; exactly-1-split → candidate;
+  body-only echo → no finding; escaped reflection → no finding;
+  contaminated control → candidate; case-varied header name →
+  still splits; exhaustion → candidate with parity. The
+  exact-baseline-contamination leg is pinned at unit level
+  (a server cannot plant a probe's random nonce on the baseline
+  response it receives before any probe is sent — the SSTI
+  staging limit); the same predicate is exercised end-to-end via
+  the contaminated control.
+- **Bench signal.** One new ground-truth signal, `crlf-injection`
+  (safe miss-expected, advanced hit, `title_contains: CRLF
+  injection confirmed` — ground-truth-unique against the active
+  `crlf` rule's "CRLF / header injection in parameter …" title and
+  the `crlfuzz` wrapper). Fixture endpoint `/crlf?q=` reflects `q`
+  raw in the body and emits only strictly validated
+  `^X-ANPU-[A-Za-z0-9-]+: [A-Za-z0-9-]+$` lines as response
+  headers — no arbitrary header injection is possible through the
+  fixture. Observed matched title in every evidence run:
+  "CRLF injection confirmed in parameter "q" at
+  http://127.0.0.1:8901/crlf?q=anpu".
+- **Claim-grade evidence (5 advanced runs, local fixture).**
+  Method: fixture run directly with the stdlib python server on
+  loopback (local Docker daemon down, as in PR-E/PR-F) with
+  `BENCH_ACCESS_LOG` set; temp-built `anpu 0.5.11` under canonical
+  isolation (empty temp `ANPU_HOME`/`GOPATH`/`GOBIN`, PATH scrubbed
+  of the host go-bin, real `HOME` preserved,
+  `ANPU_ALLOW_LOCAL_NETWORK=1` for the bench phases); raw bench
+  JSON and access log kept in a temp directory outside the repo.
+  Advanced, 5 runs in one bench invocation
+  (`--profiles advanced --runs 5 --format json`):
+
+  | Run | `crlf-injection` | All 29 pre-existing signals |
+  | --- | --- | --- |
+  | 1 | HIT / ok | HIT / ok (29/29) |
+  | 2 | HIT / ok | HIT / ok (29/29) |
+  | 3 | HIT / ok | HIT / ok (29/29) |
+  | 4 | HIT / ok | HIT / ok (29/29) |
+  | 5 | HIT / ok | HIT / ok (29/29) |
+
+  Tally: the new signal 5/5 advanced HITs (claim-grade tier,
+  ≥3/5 required); every pre-existing signal's advanced verdict was
+  `ok` in all 5 runs (no regression). Findings stable at 101 per
+  run (60 confirmed / 41 unconfirmed, 68 unmatched — the +4 vs the
+  pre-CRLF 97/58 is the 1 new matched confirmation plus 3 further
+  unmatched findings the new endpoint attracts from other
+  engines); bench-record durations 532.8–568.1 s. Fixture
+  access-log delta for the 5 evidence runs: 19,540 lines
+  (~3,908/run).
+- **Safe-profile invariant.** One safe bench run (1 run, indicative
+  tier for the safe profile itself): `crlf-injection` MISS with
+  verdict `ok` (miss-expected; the CRLF stage does not run on
+  safe), all other signals likewise `ok` (13 findings: 10
+  confirmed / 3 unconfirmed, 12 unmatched — unchanged from the
+  pre-CRLF safe run). In that run's 92-line fixture access-log
+  delta the only requests to `/crlf` were 3 discovery fetches
+  (`/crlf?q=anpu`); zero lines contained an encoded CRLF or an
+  `X-ANPU-` token, so the new signal produces zero payload
+  requests under safe, as required. The profile pin is
+  `TestCRLFProfileGating` in `cmd/anpu/profile_guard_test.go`
+  (safe off / advanced+ultra on, budget 24), mirroring the
+  SSTI/Dalfox precedents.
+- **Gated table.** `docs/benchmark.md` regenerated via
+  `--refresh-docs` only (runs=1, safe+advanced, same isolation;
+  plus the one-word prose count "29/29" -> "30/30" outside the
+  gated markers, following the PR-E/PR-F prose-commit precedent);
+  provenance digest changed from `sha256:d4dd22eebade` to
+  `sha256:2f9a209d4a93`. The gated diff is the one new row, the
+  advanced findings counts (97 -> 101), and the provenance line.
+  A fresh `--check` run after the refresh exits 0 ("docs/benchmark.md
+  is fresh", 101 advanced findings again). No ultra run was measured
+  for this addendum, and loopback fixture evidence (a planted
+  header-splitting sink with a strictly validated token pattern,
+  not a real header-reflecting application) does not generalize
+  beyond this fixture.

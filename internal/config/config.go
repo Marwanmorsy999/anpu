@@ -127,6 +127,7 @@ type ModulesFileConfig struct {
 	JWTPlus       *bool `yaml:"jwtplus"`
 	SSTIExpand    *bool `yaml:"sstiexpand"`
 	SSTI          *bool `yaml:"ssti"`
+	CRLF          *bool `yaml:"crlf"`
 	NoSQLExpand   *bool `yaml:"nosqlexpand"`
 	H2Smuggle     *bool `yaml:"h2smuggle"`
 	H2FP          *bool `yaml:"h2fp"`
@@ -360,6 +361,7 @@ func ResolveModules(profile models.Profile, f *File, noNuclei, noZAP, noActive, 
 		applyBool(&mc.JWTPlus, f.Modules.JWTPlus)
 		applyBool(&mc.SSTIExpand, f.Modules.SSTIExpand)
 		applyBool(&mc.SSTI, f.Modules.SSTI)
+		applyBool(&mc.CRLF, f.Modules.CRLF)
 		applyBool(&mc.NoSQLExpand, f.Modules.NoSQLExpand)
 		applyBool(&mc.H2Smuggle, f.Modules.H2Smuggle)
 		applyBool(&mc.H2FP, f.Modules.H2FP)

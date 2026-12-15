@@ -21,6 +21,9 @@ Signals planted (see ground-truth.yml for the machine-readable list):
                   server-side (brace family only; ${...} raw)
   /ssti-dollar?q= evaluates ${a*b} integer multiplication in q
                   server-side (dollar family only; {{...}} raw)
+  /crlf?q=        reflected raw in body; CRLF-separated lines matching
+                  ^X-ANPU-[A-Za-z0-9-]+: [token]$ are emitted as
+                  response headers (strictly validated, nothing else)
   /go?url=        302 redirect to the supplied absolute URL
   /go-backslash?target=
                   302 redirect reflecting the value raw into Location
@@ -275,6 +278,7 @@ INDEX = """<!doctype html>
 <li><a href="/xss-double-escape?q=anpu">double-escaped script js-string reflection</a></li>
 <li><a href="/ssti-brace?q=anpu">ssti brace evaluation</a></li>
 <li><a href="/ssti-dollar?q=anpu">ssti dollar evaluation</a></li>
+<li><a href="/crlf?q=anpu">crlf header split</a></li>
 <li><a href="/go?url=https://example.com/">redirect</a></li>
 <li><a href="/go-backslash?target=https://example.com/">backslash redirect</a></li>
 <li><a href="/go-encoded?next=https://example.com/">encoded redirect</a></li>
@@ -294,6 +298,14 @@ INDEX = """<!doctype html>
 # family's expressions reflect raw.
 SSTI_BRACE_RE = re.compile(r"\{\{(\d+)\*(\d+)\}\}")
 SSTI_DOLLAR_RE = re.compile(r"\$\{(\d+)\*(\d+)\}")
+
+
+# CRLF header-split fixture (fixture safety: ONLY lines matching
+# ^X-ANPU-[A-Za-z0-9-]+: [A-Za-z0-9-]+$ become response headers —
+# name and value charsets are validated strictly, so no arbitrary
+# header injection (no Set-Cookie/Location/etc.) and no CR/LF can
+# reach an emitted header beyond the validated tokens).
+CRLF_HEADER_RE = re.compile(r"^(X-ANPU-[A-Za-z0-9-]+): ([A-Za-z0-9-]+)$")
 
 
 def eval_ssti(value, brace=False, dollar=False):
@@ -419,6 +431,27 @@ class Handler(BaseHTTPRequestHandler):
             body = ("<!doctype html><html><head><title>ssti-dollar</title></head>"
                     f"<body><p>Result: {rendered}</p></body></html>")
             self._send(200, body.encode())
+        elif path == "/crlf":
+            q = qs.get("q", [""])[0]
+            # Deliberate CRLF/header injection: q is reflected raw
+            # in the body, and CRLF-separated lines in the decoded
+            # q matching the strict X-ANPU pattern are emitted as
+            # response headers (the classic reflected-into-header
+            # sink, narrowed to the validated token pattern above).
+            # Everything else is ignored — no other header can be
+            # injected through this endpoint.
+            body = ("<!doctype html><html><head><title>crlf</title></head>"
+                    f"<body><p>You submitted: {q}</p></body></html>").encode()
+            self.send_response(200)
+            for line in q.splitlines():
+                m = CRLF_HEADER_RE.match(line)
+                if m:
+                    self.send_header(m.group(1), m.group(2))
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
         elif path == "/go":
             dest = qs.get("url", [""])[0]
             # Deliberate open redirect to any absolute http(s) URL.

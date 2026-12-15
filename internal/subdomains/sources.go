@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	httpx "github.com/Marwanmorsy999/anpu/internal/http"
 	"github.com/Marwanmorsy999/anpu/internal/scanner"
 )
 
@@ -76,17 +77,27 @@ func (s *Scanner) queryPassiveSources(ctx context.Context, host string) ([]strin
 }
 
 // fetchCapped GETs a URL and returns up to maxBytes of the body for
-// status-200 responses.
+// status-200 responses. It is one logical fetch: the ledger is
+// charged exactly once, before the bounded retry sequence inside
+// GetWithRetries (transient 429/5xx/transport failures), so retry
+// attempts never consume extra budget. The caller's context (the
+// ≤60s stage deadline) caps the whole sequence. No caching here —
+// passive-source URLs are qualified per host/query by callers that
+// opt into the historical cache (see queryCTLogs).
 func (s *Scanner) fetchCapped(ctx context.Context, url string, maxBytes int64) ([]byte, int, error) {
 	if err := scanner.ChargeBudget(s.scanCtx); err != nil {
 		return nil, 0, err
 	}
-	resp, err := s.client.Get(ctx, url)
+	resp, err := s.client.GetWithRetries(ctx, url, httpx.RetryOptions{})
 	if err != nil {
 		return nil, 0, err
 	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, resp.StatusCode, fmt.Errorf("status %d", resp.StatusCode)
+	if resp == nil || resp.StatusCode != http.StatusOK {
+		status := 0
+		if resp != nil {
+			status = resp.StatusCode
+		}
+		return nil, status, fmt.Errorf("status %d", status)
 	}
 	body := resp.Body
 	if int64(len(body)) > maxBytes {

@@ -87,7 +87,7 @@ ANPU combines built-in analyzers with an optional Nuclei integration. The scanne
 | LFIPack | Traversal/wrapper pack, marker + differential | Advanced/Ultra | ≤20 GETs | No |
 | CVEPack | Version-signature mapping + inert Spring differential | Advanced/Ultra | ≤3 GETs | No |
 | CORSPlus | Null/evil/subdomain credentialed matrix | Advanced/Ultra | ≤12 GETs | No |
-| CertHistory | crt.sh age + subdomain harvest (target untouched) | All | 1 archive req | No |
+| CertHistory | crt.sh age + subdomain harvest (target untouched) | All | 1 logical archive req (bounded retries; session-cached) | No |
 | AXFRPlus | Zone-transfer sweep across all NS (names only) | Advanced/Ultra | DNS-only | No |
 | SubPermute | Offline permutation + DNS confirm | All | ≤50 DNS | No |
 | BackupPlus | 30-suffix vendored expansion | Advanced/Ultra | ≤62 GETs | No |

@@ -4,8 +4,9 @@
 // New hostnames become Subdomains for Takeover review; a precert
 // younger than 30 days is a Low "fresh certificate" note (young certs
 // correlate with fresh phishing infra — review, don't block). Bounded:
-// 1 archive request, 20 subdomains max. Target itself is never touched
-// for this signal.
+// 1 logical archive request (bounded retries on transient failure,
+// session-cached on success), 20 subdomains max. Target itself is
+// never touched for this signal.
 package certhistory
 
 import (
@@ -24,6 +25,12 @@ import (
 
 // crtBase is overridable in tests.
 var crtBase = "https://crt.sh"
+
+// crtCache is the session-scoped cache for crt.sh responses
+// (certificate-transparency history is historical by nature). Only
+// 200 responses that parse successfully are stored; failures always
+// re-fetch on the next logical query.
+var crtCache = anpuhttp.NewHistoricalCache(anpuhttp.HistoricalCacheTTL)
 
 // maxSubs bounds harvested subdomains.
 const maxSubs = 20
@@ -87,15 +94,32 @@ func (s *Scanner) Run(ctx context.Context, sc *scanner.ScanContext) (scanner.Sta
 	if host == "" || net.ParseIP(host) != nil || host == "localhost" || strings.HasSuffix(host, ".localhost") {
 		return scanner.StageResult{}, nil
 	}
-	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	resp, err := s.client.Get(cctx, crtBase+"/?q=%25."+host+"&output=json")
-	if err != nil || resp == nil || resp.StatusCode != 200 || len(resp.Body) == 0 {
-		return scanner.StageResult{Warnings: []string{"certhistory: crt.sh unavailable — skipping (archive-only signal)"}}, nil
+	// One logical fetch: session cache first, then bounded retries
+	// inside the existing 15s source budget. This stage carries no
+	// ledger charge today and none is invented here.
+	queryURL := crtBase + "/?q=%25." + host + "&output=json"
+	cacheKey := "crtsh|" + queryURL
+	var resp *anpuhttp.Response
+	fresh := false
+	if cached, hit := crtCache.Get(cacheKey); hit {
+		resp = cached
+	}
+	if resp == nil {
+		fresh = true
+		cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		fetched, err := s.client.GetWithRetries(cctx, queryURL, anpuhttp.RetryOptions{})
+		cancel()
+		if err != nil || fetched == nil || fetched.StatusCode != 200 || len(fetched.Body) == 0 {
+			return scanner.StageResult{Warnings: []string{"certhistory: crt.sh unavailable — skipping (archive-only signal)"}}, nil
+		}
+		resp = fetched
 	}
 	subs, youngest, ok := parseEntries(resp.Body, host, time.Now())
 	if !ok {
 		return scanner.StageResult{}, nil
+	}
+	if fresh {
+		crtCache.Put(cacheKey, resp)
 	}
 	var findings []models.Finding
 	if youngest < 30*24*time.Hour {

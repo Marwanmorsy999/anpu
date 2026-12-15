@@ -177,21 +177,17 @@ func ctlogBaseURL(sc *scanner.ScanContext) string {
 	return strings.TrimSuffix(base, "/")
 }
 
-func (s *Scanner) queryCTLogs(ctx context.Context, host string) ([]string, string) {
-	base := ctlogBaseURL(s.scanCtx)
-	u := fmt.Sprintf("%s/?q=%%25.%s&output=json", base, host)
-	if err := scanner.ChargeBudget(s.scanCtx); err != nil {
-		return nil, ""
-	}
-	resp, err := s.client.Get(ctx, u)
-	if err != nil {
-		return nil, fmt.Sprintf("crt.sh query failed (continuing with other sources): %v", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Sprintf("crt.sh returned status %d (continuing with other sources)", resp.StatusCode)
-	}
+// crtCache is the session-scoped cache for crt.sh responses
+// (certificate-transparency history is historical by nature).
+// queryCTLogs is invoked twice per scan (directly and again inside
+// the passive-source fan-out); the cache makes the second identical
+// query a cache hit — no network, no second ledger charge. Only
+// successfully parsed 200 responses are stored.
+var crtCache = httpx.NewHistoricalCache(httpx.HistoricalCacheTTL)
+
+func parseCRTNames(body []byte) ([]string, string) {
 	var rows []crtshResponse
-	if err := json.Unmarshal(resp.Body, &rows); err != nil {
+	if err := json.Unmarshal(body, &rows); err != nil {
 		return nil, fmt.Sprintf("could not parse crt.sh output: %v", err)
 	}
 	var out []string
@@ -199,6 +195,37 @@ func (s *Scanner) queryCTLogs(ctx context.Context, host string) ([]string, strin
 		out = append(out, strings.Split(r.NameValue, "\n")...)
 	}
 	return out, ""
+}
+
+func (s *Scanner) queryCTLogs(ctx context.Context, host string) ([]string, string) {
+	base := ctlogBaseURL(s.scanCtx)
+	u := fmt.Sprintf("%s/?q=%%25.%s&output=json", base, host)
+	cacheKey := "crtsh|" + u
+	if resp, hit := crtCache.Get(cacheKey); hit {
+		return parseCRTNames(resp.Body)
+	}
+	// Charge-once-per-logical-fetch: the budget is charged here,
+	// before the retry sequence, and retries inside GetWithRetries
+	// never charge again (mirrors evidence.Fetcher semantics).
+	if err := scanner.ChargeBudget(s.scanCtx); err != nil {
+		return nil, ""
+	}
+	resp, err := s.client.GetWithRetries(ctx, u, httpx.RetryOptions{})
+	if err != nil {
+		return nil, fmt.Sprintf("crt.sh query failed (continuing with other sources): %v", err)
+	}
+	if resp == nil || resp.StatusCode != http.StatusOK {
+		status := 0
+		if resp != nil {
+			status = resp.StatusCode
+		}
+		return nil, fmt.Sprintf("crt.sh returned status %d (continuing with other sources)", status)
+	}
+	names, warn := parseCRTNames(resp.Body)
+	if warn == "" {
+		crtCache.Put(cacheKey, resp)
+	}
+	return names, warn
 }
 
 func (s *Scanner) dnsBrute(ctx context.Context, host string) []string {

@@ -269,6 +269,24 @@ signals:
       safe: miss-expected
       advanced: hit
 
+  # New CRLF header-injection family (2026-12-15): the title rule
+  # requires a CONFIRMED crlf finding (random-marker baseline
+  # reflected raw and free of probe headers + 2 distinct CRLF
+  # probes each splitting into their exact X-ANPU-<nonce> response
+  # header + clean attempted third-nonce control), not any
+  # CRLF-titled finding from the active crlf rule ("CRLF / header
+  # injection in parameter ...", Medium/High single canary) or the
+  # crlfuzz wrapper. The fixture emits only strictly validated
+  # X-ANPU-<token>: <token> lines as headers (see server.py).
+  - id: crlf-injection
+    description: /crlf?q= splits CRLF-separated X-ANPU-<nonce> header lines into response headers (expect confirmed CRLF injection).
+    path: /crlf
+    match:
+      title_contains: CRLF injection confirmed
+    profiles:
+      safe: miss-expected
+      advanced: hit
+
   - id: open-redirect
     description: /go?url= 302-redirects to absolute URLs.
     path: /go

@@ -258,6 +258,7 @@ type ModuleConfig struct {
 	JWTPlus       bool
 	SSTIExpand    bool
 	SSTI          bool
+	CRLF          bool
 	NoSQLExpand   bool
 	H2Smuggle     bool
 	H2FP          bool
@@ -475,6 +476,7 @@ func DefaultModuleConfig(p Profile) ModuleConfig {
 	mc.GraphQLSchema = true
 	mc.SSTIExpand = true
 	mc.SSTI = true
+	mc.CRLF = true
 	mc.NoSQLExpand = true
 	mc.H2Smuggle = true
 	mc.RedirectPack = true

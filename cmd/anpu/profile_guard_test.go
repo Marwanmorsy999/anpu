@@ -159,6 +159,50 @@ func TestSSTIProfileGating(t *testing.T) {
 	}
 }
 
+// TestCRLFProfileGating pins the CRLF stage assignment: the
+// header-injection corroboration families run only on
+// advanced/ultra. Safe produces no crlf requests because the stage
+// is disabled (zero CRLF payloads), and the stage declares the
+// corroboration worst-case budget (6 targets x 4 requests).
+func TestCRLFProfileGating(t *testing.T) {
+	if models.DefaultModuleConfig(models.ProfileSafe).CRLF {
+		t.Fatal("safe profile must not enable CRLF")
+	}
+	if !models.DefaultModuleConfig(models.ProfileAdvanced).CRLF {
+		t.Fatal("advanced profile must enable CRLF")
+	}
+	if !models.DefaultModuleConfig(models.ProfileUltra).CRLF {
+		t.Fatal("ultra profile must enable CRLF")
+	}
+	for _, tc := range []struct {
+		profile models.Profile
+		enabled bool
+	}{
+		{models.ProfileSafe, false},
+		{models.ProfileAdvanced, true},
+		{models.ProfileUltra, true},
+	} {
+		mc := models.DefaultModuleConfig(tc.profile)
+		pipe := buildPipeline(anpuhttp.NewClient(), mc, models.AuthContext{}, api.Config{}, tc.profile, false, nil)
+		var saw bool
+		for _, st := range pipe.Stages {
+			if st.Label != "CRLF" {
+				continue
+			}
+			saw = true
+			if st.Enabled != tc.enabled {
+				t.Errorf("%s: CRLF stage enabled=%v want %v", tc.profile, st.Enabled, tc.enabled)
+			}
+			if st.Budget != 24 {
+				t.Errorf("%s: CRLF stage budget=%d want 24", tc.profile, st.Budget)
+			}
+		}
+		if !saw {
+			t.Fatalf("%s: CRLF stage missing from pipeline", tc.profile)
+		}
+	}
+}
+
 // TestScanDefaultProfileIsSafe ensures the --profile flag defaults to safe,
 // never ultra, so an active scan is never the default behavior.
 func TestScanDefaultProfileIsSafe(t *testing.T) {

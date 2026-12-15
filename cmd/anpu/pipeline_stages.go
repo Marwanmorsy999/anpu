@@ -26,6 +26,7 @@ import (
 	"github.com/Marwanmorsy999/anpu/internal/cookieprefix"
 	"github.com/Marwanmorsy999/anpu/internal/cors"
 	"github.com/Marwanmorsy999/anpu/internal/corsplus"
+	"github.com/Marwanmorsy999/anpu/internal/crlf"
 	"github.com/Marwanmorsy999/anpu/internal/csprecon"
 	"github.com/Marwanmorsy999/anpu/internal/csrf"
 	"github.com/Marwanmorsy999/anpu/internal/cswsh"
@@ -247,6 +248,16 @@ func buildPipeline(client *anpuhttp.Client, modules models.ModuleConfig, authzCt
 			// probes + control). A parameter whose baseline marker
 			// does not reflect costs 1.
 			{Label: "SSTI", Budget: 48, Enabled: modules.SSTI, Scanner: ssti.New(client), SkipReason: "safe profile is passive — use --profile advanced"},
+			// Budget 24 = corroboration worst case: 6 targets
+			// (crlfMaxTargets, ranked by reflected-param priority
+			// then URL, deduplicated by path+param) x 1 param x 4
+			// requests per param (baseline + 2 CRLF header probes
+			// + control). A parameter whose baseline marker does
+			// not reflect costs 1. No nativeStage case is
+			// registered for "crlf": no EmbeddedFallbacks entry
+			// references that label (crlfuzz falls back to
+			// "active"), mirroring SSTI's deliberate omission.
+			{Label: "CRLF", Budget: 24, Enabled: modules.CRLF, Scanner: crlf.New(client), SkipReason: "safe profile is passive — use --profile advanced"},
 			{Label: "NoSQLExpand", Budget: 18, Enabled: modules.NoSQLExpand, Scanner: nosqlexpand.New(client), SkipReason: "safe profile is passive — use --profile advanced"},
 			{Label: "H2Smuggle", Budget: 5, Enabled: modules.H2Smuggle, Scanner: h2smuggle.New(client), SkipReason: "safe profile is passive — use --profile advanced"},
 			{Label: "H2FP", Enabled: modules.H2FP, Scanner: h2fp.New(client)},

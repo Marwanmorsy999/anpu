@@ -164,6 +164,8 @@ func applyModuleToggles(mc *models.ModuleConfig, disable, enable []string) {
 			mc.SSTIExpand = on
 		case "ssti":
 			mc.SSTI = on
+		case "crlf":
+			mc.CRLF = on
 		case "nosqlexpand", "nosql-expand":
 			mc.NoSQLExpand = on
 		case "h2smuggle", "h2-smuggle":

@@ -128,8 +128,10 @@ func (z *ZapScanner) resolvedDockerPath() string {
 }
 
 // resolvedZapPath returns the zap.sh/zap.bat binary path.
-// ZAP_BINARY env overrides everything for custom installs.
-func (z *ZapScanner) resolvedZapPath() string {
+// ZAP_BINARY env overrides everything for custom installs. The
+// install-path probe exec is bounded by versionProbeTimeout: a dead
+// or hanging shim at a candidate path must not block the stage.
+func (z *ZapScanner) resolvedZapPath(ctx context.Context) string {
 	if z.ZapBinary != "" {
 		return z.ZapBinary
 	}
@@ -151,8 +153,11 @@ func (z *ZapScanner) resolvedZapPath() string {
 			return path
 		}
 		// Also try stat without LookPath since these aren't on PATH.
-		cmd := exec.Command(p, "-version") // #nosec G204 -- ANPU orchestrates operator-installed security tools by resolved path with bounded read-only flags.
-		if cmd.Run() == nil {
+		probeCtx, cancel := context.WithTimeout(ctx, versionProbeTimeout)
+		cmd := exec.CommandContext(probeCtx, p, "-version") // #nosec G204 -- ANPU orchestrates operator-installed security tools by resolved path with bounded read-only flags.
+		err := cmd.Run()
+		cancel()
+		if err == nil {
 			return p
 		}
 	}
@@ -168,19 +173,23 @@ func (z *ZapScanner) dockerAvailable(ctx context.Context) bool {
 }
 
 // zapBinaryAvailable reports whether a local zap.sh installation is present.
-func (z *ZapScanner) zapBinaryAvailable() bool {
-	path := z.resolvedZapPath()
+// The -version probe is bounded by versionProbeTimeout so a hanging
+// shim cannot block the stage forever.
+func (z *ZapScanner) zapBinaryAvailable(ctx context.Context) bool {
+	path := z.resolvedZapPath(ctx)
 	if path == "" {
 		return false
 	}
-	cmd := exec.Command(path, "-version") // #nosec G204 -- ANPU orchestrates operator-installed security tools by resolved path with bounded read-only flags.
+	probeCtx, cancel := context.WithTimeout(ctx, versionProbeTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(probeCtx, path, "-version") // #nosec G204 -- ANPU orchestrates operator-installed security tools by resolved path with bounded read-only flags.
 	return cmd.Run() == nil
 }
 
 // Available always true — embedded fallback covers the stage when Docker/ZAP is missing.
 func (z *ZapScanner) Available(ctx context.Context) bool { return true }
 func (z *ZapScanner) availableExternal(ctx context.Context) bool {
-	return z.dockerAvailable(ctx) || z.zapBinaryAvailable()
+	return z.dockerAvailable(ctx) || z.zapBinaryAvailable(ctx)
 }
 
 // Run invokes ZAP against the scan target and converts its JSON report
@@ -293,7 +302,7 @@ func (z *ZapScanner) runDocker(ctx context.Context, sc *scanner.ScanContext) ([]
 // full scan. Output is captured from stdout.
 func (z *ZapScanner) runBinary(ctx context.Context, sc *scanner.ScanContext) ([]byte, []string, error) {
 	script := scanScript(sc.Config.Profile)
-	zapPath := z.resolvedZapPath()
+	zapPath := z.resolvedZapPath(ctx)
 
 	// The local ZAP binary accepts the same zap-baseline.py flags when
 	// invoked with -cmd (headless) mode:

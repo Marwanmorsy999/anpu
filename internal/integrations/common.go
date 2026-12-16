@@ -113,7 +113,12 @@ var (
 func goToolDirs() []string {
 	goToolDirsOnce.Do(func() {
 		var dirs []string
-		if out, err := exec.Command("go", "env", "GOBIN", "GOPATH").Output(); err == nil {
+		// Bounded: a dead `go` shim on PATH must not hang binary
+		// resolution (and therefore every stage that resolves tools).
+		envCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		out, err := exec.CommandContext(envCtx, "go", "env", "GOBIN", "GOPATH").Output()
+		cancel()
+		if err == nil {
 			lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 			if len(lines) > 0 && strings.TrimSpace(lines[0]) != "" {
 				dirs = append(dirs, strings.TrimSpace(lines[0]))

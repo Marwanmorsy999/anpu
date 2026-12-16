@@ -34,6 +34,13 @@ var (
 	commonCrawlBase = "https://index.commoncrawl.org"
 	maxHistoryURLs  = 300
 	historyTimeout  = 15 * time.Second
+
+	// historyCache is the session-scoped historical-source cache:
+	// Wayback CDX and Common Crawl answers are immutable history, so
+	// a successful response is reused across logical fetches within
+	// the TTL instead of re-querying the archives. Failures are
+	// never cached (see internal/http HistoricalCache).
+	historyCache = anpuhttp.NewHistoricalCache(anpuhttp.HistoricalCacheTTL)
 )
 
 // fetchHistory returns same-host historical URLs from public archives.
@@ -98,21 +105,46 @@ func fetchHistory(ctx context.Context, client *anpuhttp.Client, host string) ([]
 }
 
 // fetchWayback queries the CDX API for successful captures under host/*.
+// One logical fetch: cache-checked first, then bounded retries inside
+// the historyTimeout budget (retries never add charges — recon
+// history carries no ledger accounting today).
 func fetchWayback(ctx context.Context, client *anpuhttp.Client, host string, limit int) ([]string, error) {
 	q := fmt.Sprintf("%s?url=%s/*&output=json&filter=statuscode:200&collapse=urlkey&limit=%d",
 		waybackCDXBase, url.QueryEscape(host), limit)
+	cacheKey := "wayback|" + q
+	if resp, hit := historyCache.Get(cacheKey); hit {
+		if out, err := parseWaybackCDX(resp.Body); err == nil {
+			return out, nil
+		}
+		// Unparseable cached body (cannot happen for Put-after-parse
+		// entries): fall through and re-fetch rather than serve junk.
+	}
 	cctx, cancel := context.WithTimeout(ctx, historyTimeout)
 	defer cancel()
-	resp, err := client.Get(cctx, q)
+	resp, err := client.GetWithRetries(cctx, q, anpuhttp.RetryOptions{})
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode != 200 || len(resp.Body) == 0 {
-		return nil, fmt.Errorf("status %d", resp.StatusCode)
+	if resp == nil || resp.StatusCode != 200 || len(resp.Body) == 0 {
+		status := 0
+		if resp != nil {
+			status = resp.StatusCode
+		}
+		return nil, fmt.Errorf("status %d", status)
 	}
-	// CDX JSON: first row is the header ["urlkey","timestamp",...].
+	out, err := parseWaybackCDX(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	historyCache.Put(cacheKey, resp)
+	return out, nil
+}
+
+// parseWaybackCDX decodes CDX JSON: first row is the header
+// ["urlkey","timestamp",...]; column 2 holds the original URL.
+func parseWaybackCDX(body []byte) ([]string, error) {
 	var rows [][]string
-	if err := json.Unmarshal(resp.Body, &rows); err != nil {
+	if err := json.Unmarshal(body, &rows); err != nil {
 		return nil, fmt.Errorf("decoding cdx response: %w", err)
 	}
 	var out []string
@@ -128,33 +160,60 @@ func fetchWayback(ctx context.Context, client *anpuhttp.Client, host string, lim
 }
 
 // fetchCommonCrawl resolves the latest index, then lists captures.
+// Each sub-request (collinfo, index query) is one logical fetch with
+// its own historyTimeout budget and bounded retries; successful
+// responses are session-cached. (Previously both sub-requests shared
+// a single historyTimeout context.)
 func fetchCommonCrawl(ctx context.Context, client *anpuhttp.Client, host string, limit int) ([]string, error) {
-	cctx, cancel := context.WithTimeout(ctx, historyTimeout)
-	defer cancel()
-
-	idxResp, err := client.Get(cctx, commonCrawlBase+"/collinfo.json")
-	if err != nil {
-		return nil, err
-	}
-	if idxResp.StatusCode != 200 {
-		return nil, fmt.Errorf("collinfo status %d", idxResp.StatusCode)
-	}
+	collinfoURL := commonCrawlBase + "/collinfo.json"
+	collinfoKey := "commoncrawl-collinfo|" + collinfoURL
 	var infos []struct {
 		ID string `json:"id"`
 	}
-	if err := json.Unmarshal(idxResp.Body, &infos); err != nil || len(infos) == 0 {
-		return nil, fmt.Errorf("decoding collinfo response")
+	if resp, hit := historyCache.Get(collinfoKey); hit {
+		_ = json.Unmarshal(resp.Body, &infos)
+	}
+	if len(infos) == 0 {
+		cctx, cancel := context.WithTimeout(ctx, historyTimeout)
+		idxResp, err := client.GetWithRetries(cctx, collinfoURL, anpuhttp.RetryOptions{})
+		cancel()
+		if err != nil {
+			return nil, err
+		}
+		if idxResp == nil || idxResp.StatusCode != 200 {
+			status := 0
+			if idxResp != nil {
+				status = idxResp.StatusCode
+			}
+			return nil, fmt.Errorf("collinfo status %d", status)
+		}
+		if err := json.Unmarshal(idxResp.Body, &infos); err != nil || len(infos) == 0 {
+			return nil, fmt.Errorf("decoding collinfo response")
+		}
+		historyCache.Put(collinfoKey, idxResp)
 	}
 	indexID := infos[0].ID
 
 	q := fmt.Sprintf("%s/%s-index?url=%s&output=json&matchType=domain&filter=status:200&collapse=urlkey&limit=%d",
 		commonCrawlBase, indexID, url.QueryEscape(host), limit)
-	resp, err := client.Get(cctx, q)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode != 200 || len(resp.Body) == 0 {
-		return nil, fmt.Errorf("index status %d", resp.StatusCode)
+	cacheKey := "commoncrawl-index|" + q
+	resp, cached := historyCache.Get(cacheKey)
+	if !cached {
+		cctx, cancel := context.WithTimeout(ctx, historyTimeout)
+		var err error
+		resp, err = client.GetWithRetries(cctx, q, anpuhttp.RetryOptions{})
+		cancel()
+		if err != nil {
+			return nil, err
+		}
+		if resp == nil || resp.StatusCode != 200 || len(resp.Body) == 0 {
+			status := 0
+			if resp != nil {
+				status = resp.StatusCode
+			}
+			return nil, fmt.Errorf("index status %d", status)
+		}
+		historyCache.Put(cacheKey, resp)
 	}
 	var out []string
 	for _, line := range strings.Split(string(resp.Body), "\n") {

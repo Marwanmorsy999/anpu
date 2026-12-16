@@ -113,6 +113,66 @@ func TestGetWithRetriesHonorsRetryAfter(t *testing.T) {
 	}
 }
 
+// 429 with a Retry-After beyond the MaxBackoff cap (default 5s):
+// give up after ONE attempt and return the 429 immediately — never
+// retry earlier than the server instructed.
+func TestGetWithRetriesGivesUpWhenRetryAfterExceedsCap(t *testing.T) {
+	var hits int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt64(&hits, 1)
+		w.Header().Set("Retry-After", "60")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+
+	start := time.Now()
+	resp, err := localClient().GetWithRetries(context.Background(), srv.URL, RetryOptions{})
+	if err != nil {
+		t.Fatalf("GetWithRetries: %v", err)
+	}
+	if resp == nil || resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("resp = %+v, want the 429 response returned", resp)
+	}
+	if got := atomic.LoadInt64(&hits); got != 1 {
+		t.Fatalf("hits = %d, want 1 (no early retry past a >cap Retry-After)", got)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("give-up took %s, want immediate return", d)
+	}
+}
+
+// The cap comparison itself: absent/invalid/under-cap headers do not
+// trigger the give-up; over-cap seconds and HTTP-dates do.
+func TestRetryAfterExceedsCap(t *testing.T) {
+	mk := func(v string) *Response {
+		h := http.Header{}
+		if v != "" {
+			h.Set("Retry-After", v)
+		}
+		return &Response{Header: h}
+	}
+	capDur := 5 * time.Second
+	for _, tc := range []struct {
+		v    string
+		want bool
+	}{
+		{"", false},
+		{"soon", false},
+		{"1", false},
+		{"5", false}, // exactly at cap: honored wait, not give-up
+		{"6", true},
+		{"60", true},
+	} {
+		if got := retryAfterExceedsCap(mk(tc.v), capDur); got != tc.want {
+			t.Errorf("Retry-After %q exceedsCap = %v, want %v", tc.v, got, tc.want)
+		}
+	}
+	future := time.Now().Add(time.Hour).Format(http.TimeFormat)
+	if !retryAfterExceedsCap(mk(future), capDur) {
+		t.Errorf("HTTP-date Retry-After %q must exceed the cap", future)
+	}
+}
+
 func TestParseRetryAfter(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	if d := parseRetryAfter("3", now); d != 3*time.Second {

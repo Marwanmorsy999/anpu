@@ -24,6 +24,19 @@ import (
 const (
 	// DefaultTimeout bounds a single request end-to-end.
 	DefaultTimeout = 15 * time.Second
+	// LinkLocalDialTimeout tightly bounds dials to link-local /
+	// shared-address-space destinations — the cloud-metadata class
+	// (169.254.169.254, fe80::/10, 100.100.100.200 in RFC 6598
+	// space). A metadata endpoint, when present, is on-link and
+	// answers in milliseconds; when absent (any non-cloud host)
+	// a SYN to such an address black-holes, so the dial fails fast
+	// at this bound instead of burning the dialer's 10s. This is
+	// independent of (and tighter than) the whole-request timeout.
+	// In the default posture such addresses are refused before
+	// dialing at all (checkIPNotPrivate); the tight bound governs
+	// the explicit local-network override path where the dial
+	// actually happens.
+	LinkLocalDialTimeout = 2 * time.Second
 	// MaxRedirects caps redirect chains to avoid loops / redirect-based
 	// SSRF into internal networks.
 	MaxRedirects = 5
@@ -181,7 +194,19 @@ func (c *Client) safeDialContext(ctx context.Context, network, address string) (
 			}
 		}
 
-		conn, dialErr := c.dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		// Metadata-class destinations (link-local / shared space)
+		// get a tight per-address dial bound, independent of the
+		// whole-request timeout: present → answers in ms; absent
+		// → fail fast and move on instead of SYN-SENT stalls.
+		dialCtx := ctx
+		var cancel context.CancelFunc
+		if to := tightDialTimeout(ip); to > 0 {
+			dialCtx, cancel = context.WithTimeout(ctx, to)
+		}
+		conn, dialErr := c.dialer.DialContext(dialCtx, network, net.JoinHostPort(ip.String(), port))
+		if cancel != nil {
+			cancel()
+		}
 		if dialErr == nil {
 			return conn, nil
 		}
@@ -267,6 +292,21 @@ func ValidateHostPublic(host string) error {
 		}
 	}
 	return nil
+}
+
+// tightDialTimeout returns LinkLocalDialTimeout for metadata-class
+// addresses (link-local unicast/multicast, plus the shared/reserved
+// special-purpose ranges in isSharedAddressSpace — which include the
+// Alibaba metadata address 100.100.100.200), and 0 for ordinary
+// addresses (the dialer's own timeout applies).
+func tightDialTimeout(ip net.IP) time.Duration {
+	if ip == nil {
+		return 0
+	}
+	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || isSharedAddressSpace(ip) {
+		return LinkLocalDialTimeout
+	}
+	return 0
 }
 
 // checkIPNotPrivate is intentionally stricter than net.IP.IsPrivate. It also

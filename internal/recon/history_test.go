@@ -206,3 +206,40 @@ func TestFetchCommonCrawlTransientAndCache(t *testing.T) {
 		t.Fatalf("index hits = %d, want 1 (cached on second call)", got)
 	}
 }
+
+// CC index Put-after-parse alignment (wayback pattern): the line-
+// tolerant parser skips malformed lines, so loop completion is a
+// successful parse — only then is the response session-cached.
+// Mixed valid/garbage lines yield the valid URLs; an all-garbage
+// 200 body yields no URLs and no error, and is likewise cached
+// after its (tolerant) parse instead of re-queried every time.
+func TestFetchCommonCrawlMalformedLinesParseThenCache(t *testing.T) {
+	historyFixture(t)
+	var indexHits int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/collinfo.json":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`[{"id":"CC-TEST-1"}]`))
+		case "/CC-TEST-1-index":
+			atomic.AddInt64(&indexHits, 1)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("not json at all\n{\"url\":\"https://example.com/cc\"}\n{\"broken\":\n\n"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	commonCrawlBase = srv.URL
+	client := anpuhttp.NewClientWithLocalNetworkAllowed(true)
+
+	for i := 0; i < 2; i++ {
+		out, err := fetchCommonCrawl(context.Background(), client, "example.com", 10)
+		if err != nil || len(out) != 1 || out[0] != "https://example.com/cc" {
+			t.Fatalf("call %d: out=%v err=%v, want the one valid URL", i, out, err)
+		}
+	}
+	if got := atomic.LoadInt64(&indexHits); got != 1 {
+		t.Fatalf("index hits = %d, want 1 (cached only after successful parse loop)", got)
+	}
+}

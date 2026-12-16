@@ -296,7 +296,7 @@ are explicitly authorized to test.`,
 	cmd.Flags().StringVar(&checkpointFlag, "checkpoint", "", "write per-stage checkpoint snapshots here for --resume")
 	cmd.Flags().StringVar(&resumeFlag, "resume", "", "resume an interrupted scan from a checkpoint file")
 	cmd.Flags().StringVar(&riskAcceptFlag, "risk-accept", "", "suppress finding IDs listed in a YAML accept file (id/reason/expires)")
-	cmd.Flags().DurationVar(&budgetFlag, "budget", 0, "cap total scan wall time, e.g. 15m (queued stages stop between stages with per-phase coverage; 0 = uncapped)")
+	cmd.Flags().DurationVar(&budgetFlag, "budget", 0, "cap total scan wall time, e.g. 15m (hard deadline: in-flight stage cancels at the deadline keeping partial results; queued stages stop with per-phase coverage; 0 = uncapped)")
 	cmd.Flags().BoolVar(&jsonlOut, "jsonl", false, "stream findings as JSON lines to stdout for piping (implies --silent human output)")
 
 	return cmd

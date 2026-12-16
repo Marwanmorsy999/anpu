@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	anpuhttp "github.com/Marwanmorsy999/anpu/internal/http"
 	"github.com/Marwanmorsy999/anpu/internal/scanner"
@@ -210,5 +211,49 @@ func TestFetcherTransportFailureCharged(t *testing.T) {
 	}
 	if got := ledger.Count("Evidence"); got != 1 {
 		t.Fatalf("issued-but-failed request must be charged once, ledger=%d", got)
+	}
+}
+
+// TestFetcherDeadlineCancelsInFlight: when the pipeline's hard
+// per-stage budget deadline cancels the stage ctx mid-request, the
+// in-flight Fetcher request aborts promptly (nil response), and
+// the pre-issued charge stands — exactly the existing
+// transport-failure semantics (charged=true, not Exhausted), so
+// hits==ledger parity is preserved and corroboration legs simply
+// stay incomplete (candidate/no-finding per each adopter's
+// contract, never a fabricated confirmation).
+func TestFetcherDeadlineCancelsInFlight(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer srv.Close()
+	defer close(release)
+
+	ledger := anpuhttp.NewLedger(100000)
+	ledger.SetCap("Evidence", 10)
+	sc := &scanner.ScanContext{
+		Target:     &scanner.ValidatedTarget{Raw: srv.URL, Host: "127.0.0.1"},
+		Ledger:     ledger,
+		StageLabel: "Evidence",
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	f := NewFetcher(ctx, sc, anpuhttp.NewClientWithLocalNetworkAllowed(true), 0)
+
+	start := time.Now()
+	resp, charged := f.Get(srv.URL + "/hang")
+	elapsed := time.Since(start)
+	if resp != nil || !charged || f.Exhausted {
+		t.Fatalf("deadline-cancelled Get: resp=%+v charged=%v exhausted=%v, want nil/true/false", resp, charged, f.Exhausted)
+	}
+	if elapsed > 3*time.Second {
+		t.Fatalf("in-flight request took %s past a 200ms deadline, want prompt cancellation", elapsed)
+	}
+	if got := ledger.Count("Evidence"); got != 1 {
+		t.Fatalf("cancelled-after-charge request must stay charged once, ledger=%d", got)
 	}
 }

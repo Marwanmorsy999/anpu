@@ -198,6 +198,7 @@ func fetchCommonCrawl(ctx context.Context, client *anpuhttp.Client, host string,
 		commonCrawlBase, indexID, url.QueryEscape(host), limit)
 	cacheKey := "commoncrawl-index|" + q
 	resp, cached := historyCache.Get(cacheKey)
+	fresh := false
 	if !cached {
 		cctx, cancel := context.WithTimeout(ctx, historyTimeout)
 		var err error
@@ -213,8 +214,10 @@ func fetchCommonCrawl(ctx context.Context, client *anpuhttp.Client, host string,
 			}
 			return nil, fmt.Errorf("index status %d", status)
 		}
-		historyCache.Put(cacheKey, resp)
+		fresh = true
 	}
+	// Line-tolerant parse: malformed lines are skipped, so a
+	// completed loop is a successful parse by definition.
 	var out []string
 	for _, line := range strings.Split(string(resp.Body), "\n") {
 		line = strings.TrimSpace(line)
@@ -230,6 +233,12 @@ func fetchCommonCrawl(ctx context.Context, client *anpuhttp.Client, host string,
 		if rec.URL != "" {
 			out = append(out, rec.URL)
 		}
+	}
+	// Put only after the parse loop completes (wayback pattern):
+	// a response is session-cached only once it has been shown to
+	// parse, never before.
+	if fresh {
+		historyCache.Put(cacheKey, resp)
 	}
 	return out, nil
 }

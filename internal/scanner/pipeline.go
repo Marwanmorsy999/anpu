@@ -3,6 +3,7 @@ package scanner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -260,25 +261,65 @@ func (p *Pipeline) Run(
 		}
 	}
 
+	// Scan-time budget (--budget, cfg.Budget — a wall-time duration,
+	// 0 = uncapped; distinct from per-stage request caps and from
+	// ANPU_TOOL_BUDGET_SEC): budgetStart anchors the total. The
+	// hard deadline binds HERE, per stage: each stage runs under a
+	// context expiring at budgetStart+cfg.Budget, so an in-flight
+	// stage is cancelled at the deadline instead of overshooting
+	// until the next between-stages check. Stages that honor ctx
+	// (guarded client requests, evidence.Fetcher, integrations
+	// CommandContext runners) cancel promptly and return whatever
+	// partial results they gathered; stages that ignore ctx can
+	// still overshoot until their own internal timeouts — ctx is
+	// the mechanism, not a preemptive kill. When --budget is unset
+	// the parent ctx passes through unchanged (no behavior change).
+	budgetStart := time.Now()
+	stageCtx := func(ctx context.Context) (context.Context, context.CancelFunc, bool) {
+		if cfg.Budget <= 0 {
+			return ctx, func() {}, false
+		}
+		remaining := cfg.Budget - time.Since(budgetStart)
+		if remaining < 0 {
+			remaining = 0
+		}
+		sctx, cancel := context.WithTimeout(ctx, remaining)
+		return sctx, cancel, true
+	}
+
 	// runOne executes a single stage against a context snapshot.
 	runOne := func(ctx context.Context, stage Stage, snap *ScanContext) (StageResult, error) {
 		// Charge under the stage's label so the ledger (and any warning
 		// the stage emits on exhaustion) names the right stage.
 		snap.StageLabel = stage.Label
+		sctx, cancel, budgetBound := stageCtx(ctx)
+		defer cancel()
 		isGhostActive := anpuhttp.IsGhost() && anpuhttp.GhostWorkers > 1 && stage.Label == "Active"
+		var result StageResult
+		var err error
 		if isGhostActive && len(snap.Endpoints) > 0 {
-			return p.runGhostSharded(ctx, stage, snap)
+			result, err = p.runGhostSharded(sctx, stage, snap)
+		} else {
+			result, err = stage.Scanner.Run(sctx, snap)
 		}
-		return stage.Scanner.Run(ctx, snap)
+		// Budget-truncated stage that still returned partial results:
+		// say so explicitly (the end-of-run coverage warning covers
+		// the stages that never started). A parent-ctx cancellation
+		// is not a budget truncation and stays silent here.
+		if err == nil && budgetBound && ctx.Err() == nil && errors.Is(sctx.Err(), context.DeadlineExceeded) {
+			result.Warnings = append(result.Warnings, fmt.Sprintf(
+				"%s: scan budget (%s) deadline reached during stage — partial results kept", stage.Label, cfg.Budget))
+		}
+		return result, err
 	}
 
 	i := 0
-	// Scan-time budget (--budget): stages run in declared phase order
-	// (passive value first), and once the budget is spent the queue
-	// stops between stages with per-phase coverage in the warnings.
-	// Coverage counts runnable stages only (enabled, available,
-	// not resumed) — profile-gated skips are not "missed".
-	budgetStart := time.Now()
+	// Scan-time budget queue semantics: stages run in declared phase
+	// order (passive value first), and once the budget is spent the
+	// queue stops between stages with per-phase coverage in the
+	// warnings. Coverage counts runnable stages only (enabled,
+	// available, not resumed) — profile-gated skips are not
+	// "missed".
 	covTotal := map[Phase]int{}
 	covDone := map[Phase]int{}
 	budgetHit := false

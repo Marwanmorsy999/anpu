@@ -106,9 +106,10 @@ type ScanConfig struct {
 	RateLimit float64
 	// RequestDelay is a fixed inter-request sleep added after every HTTP request.
 	RequestDelay time.Duration
-	// Budget caps total scan wall time (0 = uncapped). When exceeded,
-	// queued stages skip with a reason and the report carries per-phase
-	// coverage (completed vs runnable stages).
+	// Budget caps total scan wall time (0 = uncapped). Hard deadline:
+	// the in-flight stage cancels at the deadline keeping partial
+	// results; queued stages skip with a reason and the report
+	// carries per-phase coverage (completed vs runnable stages).
 	Budget time.Duration
 
 	// CTLogBaseURL overrides the certificate-transparency log base URL used

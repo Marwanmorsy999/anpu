@@ -76,6 +76,103 @@ func TestBudgetUncappedRunsAll(t *testing.T) {
 	}
 }
 
+// partialOnCancelScanner mimics ctx-honoring stages (active,
+// Fetcher adopters): on cancellation it returns the partial result
+// gathered so far instead of an error.
+type partialOnCancelScanner struct{}
+
+func (partialOnCancelScanner) Name() string                     { return "partial" }
+func (partialOnCancelScanner) Available(_ context.Context) bool { return true }
+func (partialOnCancelScanner) Run(ctx context.Context, sc *ScanContext) (StageResult, error) {
+	<-ctx.Done()
+	return StageResult{
+		Findings: []models.Finding{{ID: "partial-1", Title: "partial finding"}},
+		Warnings: []string{"partial stage warning"},
+	}, nil
+}
+
+// Hard deadline: a stage still running when --budget expires is
+// cancelled in flight (not left to overshoot until the next
+// between-stages check), the queue then stops, and the coverage
+// warning surfaces. The hanging stub sleeps 60s; the budget is
+// 200ms, so the whole Run must return near the deadline.
+func TestBudgetHardDeadlineInterruptsHangingStage(t *testing.T) {
+	pipe := &Pipeline{Stages: []Stage{
+		{Label: "Hang", Enabled: true, Scanner: stubScanner{sleep: 60 * time.Second}, Phase: PhaseFoundation},
+		{Label: "After", Enabled: true, Scanner: stubScanner{}, Phase: PhaseDiscovery},
+	}}
+	var prog []StageProgress
+	start := time.Now()
+	summary, err := pipe.Run(context.Background(), budgetTarget(), budgetCfg(200*time.Millisecond),
+		func(fs []models.Finding) []models.Finding { return fs },
+		func(fs []models.Finding) []models.Finding { return fs },
+		func(fs []models.Finding) float64 { return 0 },
+		nil,
+		func(p StageProgress) { prog = append(prog, p) })
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if elapsed > 3*time.Second {
+		t.Fatalf("hanging stage overshot the hard deadline: Run took %s with a 200ms budget", elapsed)
+	}
+	if len(prog) != 2 || prog[0].Err == nil {
+		t.Fatalf("hanging stage must report its deadline error, got %+v", prog)
+	}
+	if !prog[1].Skipped || !strings.HasPrefix(prog[1].Reason, "over scan budget") {
+		t.Fatalf("stage after deadline must skip over-budget, got %+v", prog[1])
+	}
+	found := false
+	for _, w := range summary.Warnings {
+		if strings.HasPrefix(w, "budget:") && strings.Contains(w, "coverage") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("budget coverage warning missing: %v", summary.Warnings)
+	}
+}
+
+// Partial-result semantics: a ctx-honoring stage cancelled by the
+// budget deadline keeps the findings gathered so far (merged, not
+// dropped), gets an explicit truncation warning, and later stages
+// skip over-budget.
+func TestBudgetDeadlineKeepsPartialResults(t *testing.T) {
+	pipe := &Pipeline{Stages: []Stage{
+		{Label: "Partial", Enabled: true, Scanner: partialOnCancelScanner{}, Phase: PhaseFoundation},
+		{Label: "After", Enabled: true, Scanner: stubScanner{}, Phase: PhaseDiscovery},
+	}}
+	var prog []StageProgress
+	start := time.Now()
+	summary, err := pipe.Run(context.Background(), budgetTarget(), budgetCfg(150*time.Millisecond),
+		func(fs []models.Finding) []models.Finding { return fs },
+		func(fs []models.Finding) []models.Finding { return fs },
+		func(fs []models.Finding) float64 { return 0 },
+		nil,
+		func(p StageProgress) { prog = append(prog, p) })
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("Run took %s, want bounded by the 150ms budget deadline", d)
+	}
+	if len(summary.Findings) != 1 || summary.Findings[0].ID != "partial-1" {
+		t.Fatalf("partial findings must be kept, got %+v", summary.Findings)
+	}
+	found := false
+	for _, w := range summary.Warnings {
+		if strings.Contains(w, "deadline reached during stage") && strings.Contains(w, "Partial") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("budget truncation warning missing: %v", summary.Warnings)
+	}
+	if len(prog) != 2 || !prog[1].Skipped {
+		t.Fatalf("later stage must skip after deadline, got %+v", prog)
+	}
+}
+
 // A budget blown mid-queue stops between stages with per-phase coverage.
 // A1+A2 (foundation) run inside 30ms; the 60ms A2 sleep blows the rest.
 func TestBudgetStopsQueueWithCoverage(t *testing.T) {

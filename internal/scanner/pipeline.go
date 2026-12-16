@@ -381,6 +381,10 @@ func (p *Pipeline) Run(
 					stageDur[st.Label] = results[k].dur
 					covDone[st.Phase]++
 					if rerr != nil {
+						// A stage returning partial results alongside
+						// its error must not lose the warnings it
+						// already accumulated.
+						summary.Warnings = appendWarningsDeduped(summary.Warnings, res.Warnings...)
 						summary.Warnings = append(summary.Warnings, fmt.Sprintf("%s: %v", st.Label, rerr))
 						if progress != nil {
 							progress(StageProgress{StageName: st.Label, Err: rerr, Phase: st.Phase})
@@ -420,6 +424,9 @@ func (p *Pipeline) Run(
 		stageDur[stage.Label] = d
 		covDone[stage.Phase]++
 		if err != nil {
+			// A stage returning partial results alongside its error
+			// must not lose the warnings it already accumulated.
+			summary.Warnings = appendWarningsDeduped(summary.Warnings, result.Warnings...)
 			summary.Warnings = append(summary.Warnings, fmt.Sprintf("%s: %v", stage.Label, err))
 			if progress != nil {
 				progress(StageProgress{StageName: stage.Label, Err: err, Phase: stage.Phase})
@@ -591,7 +598,6 @@ func (p *Pipeline) runGhostSharded(ctx context.Context, stage Stage, sc *ScanCon
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var combined StageResult
-	var combinedErr error
 	for _, shard := range shards {
 		if len(shard) == 0 {
 			continue
@@ -612,20 +618,26 @@ func (p *Pipeline) runGhostSharded(ctx context.Context, stage Stage, sc *ScanCon
 			}
 			res, e := stage.Scanner.Run(ctx, shardSC)
 			mu.Lock()
-			if e != nil && combinedErr == nil {
-				combinedErr = e
-			} else if e == nil {
-				combined.Findings = append(combined.Findings, res.Findings...)
-				combined.Technologies = append(combined.Technologies, res.Technologies...)
-				combined.Endpoints = append(combined.Endpoints, res.Endpoints...)
-				combined.Subdomains = append(combined.Subdomains, res.Subdomains...)
-				combined.Warnings = appendWarningsDeduped(combined.Warnings, res.Warnings...)
+			// Shard results always merge: one failing shard must not
+			// discard the other shards' findings. The failure rides
+			// the warning surface instead of failing the whole stage
+			// (warn-and-skip posture, consistent with sequential
+			// stages) — previously combinedErr made the caller drop
+			// every shard's partial results.
+			combined.Findings = append(combined.Findings, res.Findings...)
+			combined.Technologies = append(combined.Technologies, res.Technologies...)
+			combined.Endpoints = append(combined.Endpoints, res.Endpoints...)
+			combined.Subdomains = append(combined.Subdomains, res.Subdomains...)
+			combined.Warnings = appendWarningsDeduped(combined.Warnings, res.Warnings...)
+			if e != nil {
+				combined.Warnings = appendWarningsDeduped(combined.Warnings,
+					fmt.Sprintf("%s shard failed: %v", stage.Label, e))
 			}
 			mu.Unlock()
 		}(shard)
 	}
 	wg.Wait()
-	return combined, combinedErr
+	return combined, nil
 }
 
 // checkpointFile is the on-disk resume format: completed stage results

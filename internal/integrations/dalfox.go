@@ -150,13 +150,16 @@ func (d *DalfoxScanner) Run(ctx context.Context, sc *scanner.ScanContext) (scann
 					args = append(args, "-p", p)
 				}
 				stdout, stderr, err := runCapture(ctx, d.Timeout, d.resolvedPath(), args...)
-				if err != nil && len(bytes.TrimSpace(stdout)) == 0 {
-					msg := ""
-					if stderr != "" {
-						msg = ": " + stderr
+				if err != nil {
+					// Surface the failure kind + stderr tail both when
+					// the target produced nothing and when partial
+					// output is still parsed below.
+					note := runFailureNote("dalfox", err, stderr)
+					if len(bytes.TrimSpace(stdout)) == 0 {
+						warnings = append(warnings, fmt.Sprintf("dalfox scan of %s: %s", target, note))
+						continue
 					}
-					warnings = append(warnings, fmt.Sprintf("dalfox scan of %s failed%s", target, msg))
-					continue
+					warnings = append(warnings, fmt.Sprintf("dalfox scan of %s: %s (output captured so far still parsed)", target, note))
 				}
 				for _, f := range parseDalfoxOutput(stdout, sc.Target.Raw) {
 					if len(findings) >= 50 {

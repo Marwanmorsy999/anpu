@@ -89,21 +89,32 @@ func guessTechCategory(name string) string {
 // technologies. If external binary is present it is used for best
 // accuracy; otherwise an embedded fallback does a direct probe.
 func (h *HttpxScanner) Run(ctx context.Context, sc *scanner.ScanContext) (scanner.StageResult, error) {
+	var failNote string
 	if h.availableExternal(ctx) {
 		args := []string{
 			"-u", sc.Target.Raw,
 			"-silent", "-json", "-nc",
 			"-tech-detect", "-status-code", "-title", "-web-server",
 		}
-		stdout, _, err := runCapture(ctx, h.Timeout, h.resolvedPath(), args...)
+		stdout, stderr, err := runCapture(ctx, h.Timeout, h.resolvedPath(), args...)
+		failNote = runFailureNote("httpx", err, stderr)
 		if err == nil || len(bytes.TrimSpace(stdout)) > 0 {
 			if techs := parseHttpxOutput(stdout, sc.Target.Raw); len(techs) > 0 {
-				return scanner.StageResult{Technologies: techs}, nil
+				res := scanner.StageResult{Technologies: techs}
+				if failNote != "" {
+					res.Warnings = append(res.Warnings, failNote)
+				}
+				return res, nil
 			}
 		}
 	}
-	// Embedded fallback — direct probe
-	return h.runEmbedded(ctx, sc)
+	// Embedded fallback — direct probe. A failed external run still
+	// leaves its note on the stage.
+	res, rerr := h.runEmbedded(ctx, sc)
+	if failNote != "" {
+		res.Warnings = append([]string{failNote}, res.Warnings...)
+	}
+	return res, rerr
 }
 
 func (h *HttpxScanner) runEmbedded(ctx context.Context, sc *scanner.ScanContext) (scanner.StageResult, error) {

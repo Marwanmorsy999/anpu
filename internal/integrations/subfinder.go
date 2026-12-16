@@ -53,17 +53,28 @@ func (s *SubfinderScanner) Run(ctx context.Context, sc *scanner.ScanContext) (sc
 	if domain == "" {
 		return scanner.StageResult{}, nil
 	}
+	var failNote string
 	if s.availableExternal(ctx) {
 		args := []string{"-d", domain, "-silent", "-nc"}
-		stdout, _, err := runCapture(ctx, s.Timeout, s.resolvedPath(), args...)
+		stdout, stderr, err := runCapture(ctx, s.Timeout, s.resolvedPath(), args...)
+		failNote = runFailureNote("subfinder", err, stderr)
 		if err == nil || len(bytes.TrimSpace(stdout)) > 0 {
 			if subs := parseSubfinderOutput(stdout, domain); len(subs) > 0 {
-				return scanner.StageResult{Subdomains: subs}, nil
+				res := scanner.StageResult{Subdomains: subs}
+				if failNote != "" {
+					res.Warnings = append(res.Warnings, failNote)
+				}
+				return res, nil
 			}
 		}
 	}
-	// Embedded fallback: small DNS brute of common names
-	return s.runEmbedded(ctx, domain)
+	// Embedded fallback: small DNS brute of common names. A failed
+	// external run still leaves its note on the stage.
+	res, rerr := s.runEmbedded(ctx, domain)
+	if failNote != "" {
+		res.Warnings = append([]string{failNote}, res.Warnings...)
+	}
+	return res, rerr
 }
 
 func (s *SubfinderScanner) runEmbedded(ctx context.Context, domain string) (scanner.StageResult, error) {

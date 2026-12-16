@@ -13,7 +13,7 @@ ANPU combines built-in analyzers with an optional Nuclei integration. The scanne
 | Cookies | Secure, HttpOnly, SameSite attributes | All | Passive | No |
 | Endpoints / Crawler | Same-host pages, links, forms, scripts, API/path references | All | Bounded GETs | No |
 | SRI | Subresource Integrity for cross-origin scripts/styles | All | Passive | No |
-| DNSIntel | Passive DNS enumeration (MX/NS/TXT/SPF/DMARC) | All | Passive | No |
+| DNSIntel | Passive DNS enumeration (MX/NS/TXT/SPF/DMARC; lookup failures warn and never read as absence — missing-SPF/DMARC fire only on NXDOMAIN/NODATA or answered records) | All | Passive | No |
 | IPIntel | Reverse PTR, cloud provider, ASN + IP RDAP | All | Passive | No |
 | RDAP | Domain registration (registrar, creation/expiry) via RDAP | All | Passive | No |
 | Leak | Private IP / internal host leak in headers/body | All | Passive | No |

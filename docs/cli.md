@@ -33,7 +33,9 @@ anpu version 0.3.1 (commit 1a2b3c4, built 2026-10-18T09:00:00Z)   # release buil
 The version, commit, and build date are injected by GoReleaser at release
 time (`-ldflags -X`, see `.goreleaser.yaml`); source builds report the
 version only. `anpu doctor` prints the same build metadata alongside the
-DB path, Nuclei status, and report-directory writability.
+DB path, an egress summary (third-party intel sources; full inventory in
+[docs/scanners.md](scanners.md), "Third-party intel egress"), Nuclei
+status, and report-directory writability.
 
 ANPU stores scan history locally in an `anpu.db` file under its data directory, created automatically when a command needs it. The data directory resolves in this order: the `--data-dir` flag, then the `ANPU_HOME` environment variable, then `os.UserConfigDir()/anpu` (for example `$XDG_CONFIG_HOME/anpu` on Linux, `%AppData%\anpu` on Windows, and `~/Library/Application Support/anpu` on macOS), then `~/.anpu`, then a relative `.anpu` fallback.
 
@@ -107,7 +109,7 @@ anpu scan
 | `--enable <a,b>` | empty | Enable modules (e.g. `--enable archiveurls,certsan`). |
 | `--disable <a,b>` | empty | Disable modules (e.g. `--disable brokenlink,originip`). |
 | `--parallel N` | `8` | Run snapshot-safe stages concurrently with N workers (max 32); merging stays in stage order so output is deterministic. |
-| `--budget <dur>` | `0` | Cap total scan wall time, e.g. `15m` (queued stages stop between stages with per-phase coverage in warnings; `0` = uncapped). Makes capped scans viable in CI. |
+| `--budget <dur>` | `0` | Cap total scan wall time, e.g. `15m` (hard deadline: an in-flight stage is cancelled at the deadline and keeps its partial results with a warning; queued stages stop with per-phase coverage in warnings; `0` = uncapped). Makes capped scans viable in CI. |
 | `--checkpoint <path>` | empty | Write per-stage checkpoint snapshots here as the scan runs. |
 | `--resume <path>` | empty | Resume an interrupted scan from a checkpoint file (completed stages merge without re-running). |
 | `--risk-accept <path>` | empty | Suppress finding IDs listed in a YAML accept file (`accept: [{id, reason, expires}]`); expired entries re-arm with a warning. |

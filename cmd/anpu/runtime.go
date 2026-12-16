@@ -45,8 +45,10 @@ type ScanRuntime struct {
 	GhostWorkers      int
 	// ProxyPool rotates per-request proxies from a file.
 	ProxyPool string
-	// Budget caps total scan wall time (0 = uncapped). Queued stages
-	// stop between stages with per-phase coverage in the warnings.
+	// Budget caps total scan wall time (0 = uncapped). It is a hard
+	// per-stage deadline: the in-flight stage's context cancels at
+	// the deadline (partial results kept), and queued stages stop
+	// with per-phase coverage in the warnings.
 	Budget time.Duration
 }
 

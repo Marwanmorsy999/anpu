@@ -65,6 +65,14 @@ func runDoctor(cmd *cobra.Command) error {
 	p("  feeds     : %s\n", feeds.CacheDir())
 	l()
 
+	l("Egress:")
+	l("  intel     : passive stages query public third-party sources with the target")
+	l("              hostname/IP (reputation checks: the full target URL) — see")
+	l("              docs/scanners.md, \"Third-party intel egress\", for the inventory")
+	l("  oob       : only with --oob-interactsh (public fleet sees callback metadata)")
+	l("  notify    : only endpoints you configure (--webhook/--discord/--telegram)")
+	l()
+
 	l("Nuclei:")
 	if path, ok := integrations.LookupBinary("nuclei"); ok {
 		p("  found     : %s\n", path)

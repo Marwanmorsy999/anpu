@@ -119,6 +119,8 @@ ANPU is **not** a from-scratch replacement for every security scanner. Its value
 
 Scope notes: the scan grade is driven only by target findings — local-code results (`ANPU_CODE_DIR`/`ANPU_APK`) render as an unscored appendix and never move the grade. Permanently out of scope by policy: brute-forcers, exploit frameworks, DoS tunings, keyed APIs, and REPL-driven consoles; file-read/dump tools that need operator-owned inputs stay adversarial-gated natives-or-wrappers instead.
 
+Data egress: passive intel stages query public third-party sources (certificate-transparency logs, web archives, RDAP/BGP databases, threat feeds, package-vulnerability indexes) with the target hostname, resolved IP, or — for reputation checks — the full target URL. The exact per-source inventory (endpoint, data sent, when it fires) is in [docs/scanners.md](docs/scanners.md) ("Third-party intel egress"); `anpu doctor` prints a short summary.
+
 ## 2. What it does
 
 - **Recon**: DNS resolution, robots.txt/sitemap.xml parsing, redirect-chain observation, and source-map exposure detection.

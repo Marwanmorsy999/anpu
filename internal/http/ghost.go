@@ -1,13 +1,20 @@
 package http
 
 import (
+	"context"
 	"crypto/tls"
 	"net"
 	stdhttp "net/http"
 	"strings"
+	"time"
 
 	utls "github.com/refraction-networking/utls"
 )
+
+// ghostDialTimeout bounds the ghost TLS dial + handshake. It aligns
+// with the shared client's dialer (10s), tightened to
+// LinkLocalDialTimeout for metadata-class addresses.
+const ghostDialTimeout = 10 * time.Second
 
 // GhostEnabled controls low-visibility mode. When true, all canaries avoid
 // the `anpu-` substring, header order mimics Chrome, and TLS ClientHello
@@ -162,13 +169,24 @@ func NewGhostTransport(base stdhttp.RoundTripper) *GhostTransport {
 // It is used as the DialTLSContext for the ghost transport when UTLS is
 // available. Fallback is the standard TLS dial on error.
 func GhostDialTLS(network, addr string, cfg *tls.Config) (net.Conn, error) {
-	raw, err := net.Dial(network, addr)
-	if err != nil {
-		return nil, err
-	}
 	host, _, _ := net.SplitHostPort(addr)
 	if host == "" {
 		host = addr
+	}
+	// Bounded dial (was unbounded net.Dial — a SYN-SENT to an
+	// unroutable address could hang forever): the shared dialer
+	// bound generally, the tight metadata-class bound for
+	// link-local/shared-space IPs.
+	timeout := ghostDialTimeout
+	if ip := net.ParseIP(host); ip != nil {
+		if to := tightDialTimeout(ip); to > 0 {
+			timeout = to
+		}
+	}
+	dialer := &net.Dialer{Timeout: timeout}
+	raw, err := dialer.DialContext(context.Background(), network, addr)
+	if err != nil {
+		return nil, err
 	}
 	// Strip port for SNI.
 	if strings.Contains(host, ":") {
@@ -184,10 +202,15 @@ func GhostDialTLS(network, addr string, cfg *tls.Config) (net.Conn, error) {
 		NextProtos:         []string{"h2", "http/1.1"},
 	}
 	uConn := utls.UClient(raw, uCfg, ghostChromeSpec())
+	// Bound the handshake with the same budget, then clear the
+	// deadline so the returned conn is governed by the caller's
+	// request context like every other connection.
+	_ = raw.SetDeadline(time.Now().Add(timeout))
 	if err := uConn.Handshake(); err != nil {
 		_ = raw.Close()
 		return nil, err
 	}
+	_ = raw.SetDeadline(time.Time{})
 	return uConn, nil
 }
 

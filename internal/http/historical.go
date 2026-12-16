@@ -11,11 +11,14 @@
 // and cache only successful responses.
 //
 // Retry policy: at most MaxAttempts total attempts, exponential
-// backoff with jitter, Retry-After honored but capped at MaxBackoff,
-// sleeping bounded by the caller's context so existing stage/source
-// deadlines cap the whole retry sequence. Retryable failures are
-// transport errors (reset/timeout while ctx is alive), HTTP 429 and
-// HTTP 5xx. All other statuses return immediately.
+// backoff with jitter, Retry-After honored when it fits under the
+// MaxBackoff cap — a Retry-After beyond the cap gives up immediately
+// and returns that response instead of retrying early (before the
+// server asked us to come back). Sleeping is bounded by the caller's
+// context so existing stage/source deadlines cap the whole retry
+// sequence. Retryable failures are transport errors (reset/timeout
+// while ctx is alive), HTTP 429 and HTTP 5xx. All other statuses
+// return immediately.
 package http
 
 import (
@@ -35,8 +38,9 @@ type RetryOptions struct {
 	MaxAttempts int
 	// BaseBackoff is the first retry wait before jitter (default 200ms).
 	BaseBackoff time.Duration
-	// MaxBackoff caps every wait, including a server-supplied
-	// Retry-After (default 5s).
+	// MaxBackoff caps every wait; a server-supplied Retry-After
+	// beyond it ends the sequence immediately (response returned,
+	// no early retry) (default 5s).
 	MaxBackoff time.Duration
 }
 
@@ -78,6 +82,13 @@ func (c *Client) GetWithRetries(ctx context.Context, rawURL string, opts RetryOp
 		if attempt >= opts.MaxAttempts || ctx.Err() != nil {
 			return resp, err
 		}
+		// Retry-After beyond the cap: give up now and return the
+		// response (e.g. the 429) rather than retrying earlier than
+		// the server instructed. Callers keep their warn-and-skip
+		// handling of that status.
+		if resp != nil && retryAfterExceedsCap(resp, opts.MaxBackoff) {
+			return resp, nil
+		}
 		wait := retryWait(opts, attempt, resp)
 		timer := time.NewTimer(wait)
 		select {
@@ -93,9 +104,21 @@ func retryableStatus(code int) bool {
 	return code == http.StatusTooManyRequests || (code >= 500 && code <= 599)
 }
 
+// retryAfterExceedsCap reports whether resp carries a Retry-After
+// (delay-seconds or HTTP-date) strictly greater than cap. Such a
+// response is returned immediately by GetWithRetries — retrying at
+// the cap would mean coming back before the server asked.
+func retryAfterExceedsCap(resp *Response, cap time.Duration) bool {
+	if resp == nil || resp.Header == nil {
+		return false
+	}
+	return parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()) > cap
+}
+
 // retryWait computes the wait before retry number attempt (1-based
 // failure count): exponential backoff with equal jitter, raised to a
-// capped Retry-After when the server sent one.
+// capped Retry-After when the server sent one. (A Retry-After above
+// the cap never reaches here — see retryAfterExceedsCap.)
 func retryWait(opts RetryOptions, attempt int, resp *Response) time.Duration {
 	backoff := opts.BaseBackoff
 	for i := 1; i < attempt; i++ {

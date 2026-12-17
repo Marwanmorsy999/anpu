@@ -6,12 +6,17 @@
 //
 // Findings are informational with actionable hygiene signals (missing SPF/
 // DMARC, permissive SPF) and feed IP/host inventory for later stages.
+// Lookup failures are warnings, never absence: missing-SPF/DMARC
+// findings fire only on genuine NXDOMAIN/NODATA answers (or answered
+// records lacking the policy), never on SERVFAIL/timeout/transport
+// errors — see classifyLookup.
 package dnsintel
 
 import (
 	"context"
 	crand "crypto/rand"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -21,10 +26,74 @@ import (
 	"github.com/Marwanmorsy999/anpu/pkg/models"
 )
 
+// dnsResolver is the lookup surface Run drives. Production uses the
+// system resolver (net.DefaultResolver — no custom dialer, so dnsintel
+// egress is ordinary system DNS); tests stub it to exercise the
+// error-vs-absence classification below without network access.
+type dnsResolver interface {
+	LookupIP(ctx context.Context, network, host string) ([]net.IP, error)
+	LookupAddr(ctx context.Context, addr string) ([]string, error)
+	LookupCNAME(ctx context.Context, host string) (string, error)
+	LookupMX(ctx context.Context, name string) ([]*net.MX, error)
+	LookupNS(ctx context.Context, name string) ([]*net.NS, error)
+	LookupTXT(ctx context.Context, name string) ([]string, error)
+}
+
 // Scanner implements scanner.Scanner for DNS intelligence.
-type Scanner struct{}
+type Scanner struct {
+	// resolver overrides the system resolver (tests only); nil means
+	// the system default.
+	resolver dnsResolver
+}
 
 func New() *Scanner { return &Scanner{} }
+
+// resolve returns the active resolver (stub in tests, system otherwise).
+func (s *Scanner) resolve() dnsResolver {
+	if s.resolver != nil {
+		return s.resolver
+	}
+	return net.DefaultResolver
+}
+
+// lookupVerdict classifies one DNS lookup outcome for absence-based
+// findings. The distinction matters: a NXDOMAIN/NODATA answer is
+// genuine absence (a "missing SPF/DMARC" finding is true), while
+// SERVFAIL/timeout/transport errors mean unknown — absence-based
+// findings must NOT fire on unknown (error-as-absence produced false
+// Mediums on field scans whose lookups had merely failed).
+type lookupVerdict int
+
+const (
+	verdictPresent lookupVerdict = iota // records returned
+	verdictAbsent                       // NXDOMAIN/NODATA, or empty success
+	verdictUnknown                      // SERVFAIL, timeout, transport, other errors
+)
+
+// classifyLookup maps a lookup outcome (records count, error) to a
+// verdict. Only a not-found answer counts as absence; every other
+// error is conservatively unknown.
+func classifyLookup(err error, n int) lookupVerdict {
+	if err == nil {
+		if n > 0 {
+			return verdictPresent
+		}
+		return verdictAbsent
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		if dnsErr.IsNotFound || strings.Contains(dnsErr.Err, "no such host") {
+			return verdictAbsent
+		}
+		// SERVFAIL (IsTemporary), timeouts (IsTimeout), and any other
+		// DNSError are unknown, never absence.
+		return verdictUnknown
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return verdictUnknown
+	}
+	return verdictUnknown
+}
 
 func (s *Scanner) Name() string                     { return "dnsintel" }
 func (s *Scanner) Available(_ context.Context) bool { return true }
@@ -43,6 +112,8 @@ func (s *Scanner) Run(ctx context.Context, sc *scanner.ScanContext) (scanner.Sta
 		return scanner.StageResult{}, nil
 	}
 
+	res := s.resolve()
+
 	var findings []models.Finding
 	var warnings []string
 
@@ -55,7 +126,7 @@ func (s *Scanner) Run(ctx context.Context, sc *scanner.ScanContext) (scanner.Sta
 	ips, ipErr := func() ([]net.IP, error) {
 		cctx, cancel := ctxTimeout(8 * time.Second)
 		defer cancel()
-		return net.DefaultResolver.LookupIP(cctx, "ip", domain)
+		return res.LookupIP(cctx, "ip", domain)
 	}()
 	if ipErr != nil {
 		warnings = append(warnings, fmt.Sprintf("dnsintel: A/AAAA lookup failed: %v", ipErr))
@@ -82,7 +153,7 @@ func (s *Scanner) Run(ctx context.Context, sc *scanner.ScanContext) (scanner.Sta
 				break
 			}
 			cctx, cancel := ctxTimeout(4 * time.Second)
-			ptrs, err := net.DefaultResolver.LookupAddr(cctx, ip.String())
+			ptrs, err := res.LookupAddr(cctx, ip.String())
 			cancel()
 			if err != nil || len(ptrs) == 0 {
 				continue
@@ -106,7 +177,7 @@ func (s *Scanner) Run(ctx context.Context, sc *scanner.ScanContext) (scanner.Sta
 	func() {
 		cctx, cancel := ctxTimeout(5 * time.Second)
 		defer cancel()
-		cname, err := net.DefaultResolver.LookupCNAME(cctx, domain)
+		cname, err := res.LookupCNAME(cctx, domain)
 		if err != nil {
 			return
 		}
@@ -132,8 +203,14 @@ func (s *Scanner) Run(ctx context.Context, sc *scanner.ScanContext) (scanner.Sta
 	func() {
 		cctx, cancel := ctxTimeout(5 * time.Second)
 		defer cancel()
-		mxs, err := net.DefaultResolver.LookupMX(cctx, domain)
+		mxs, err := res.LookupMX(cctx, domain)
 		if err != nil {
+			// MX presence gates the SPF/DMARC absence findings below,
+			// so an MX failure is a warning, not silent "no mail
+			// infrastructure" (which would mislabel the variants).
+			if classifyLookup(err, 0) == verdictUnknown {
+				warnings = append(warnings, fmt.Sprintf("dnsintel: MX lookup failed: %v", err))
+			}
 			return
 		}
 		if len(mxs) == 0 {
@@ -164,7 +241,7 @@ func (s *Scanner) Run(ctx context.Context, sc *scanner.ScanContext) (scanner.Sta
 	func() {
 		cctx, cancel := ctxTimeout(5 * time.Second)
 		defer cancel()
-		nss, err := net.DefaultResolver.LookupNS(cctx, domain)
+		nss, err := res.LookupNS(cctx, domain)
 		if err != nil || len(nss) == 0 {
 			return
 		}
@@ -204,7 +281,7 @@ func (s *Scanner) Run(ctx context.Context, sc *scanner.ScanContext) (scanner.Sta
 			ns := nsHosts[i]
 			// Resolve NS host to IP first via system resolver.
 			cctx, cancel := ctxTimeout(4 * time.Second)
-			addrs, err := net.DefaultResolver.LookupIP(cctx, "ip", ns)
+			addrs, err := res.LookupIP(cctx, "ip", ns)
 			cancel()
 			if err != nil || len(addrs) == 0 {
 				continue
@@ -235,10 +312,18 @@ func (s *Scanner) Run(ctx context.Context, sc *scanner.ScanContext) (scanner.Sta
 
 	// --- TXT (apex) ---
 	var txts []string
+	// txtVerdict/txtErr record how the apex TXT lookup ended so the
+	// SPF analysis below can tell genuine absence (no v=spf1 among
+	// answered records, or NXDOMAIN/NODATA) from unknown (lookup
+	// failed): only the former may raise "SPF missing".
+	txtVerdict := verdictAbsent
+	var txtErr error
 	func() {
 		cctx, cancel := ctxTimeout(5 * time.Second)
 		defer cancel()
-		records, err := net.DefaultResolver.LookupTXT(cctx, domain)
+		records, err := res.LookupTXT(cctx, domain)
+		txtVerdict = classifyLookup(err, len(records))
+		txtErr = err
 		if err != nil || len(records) == 0 {
 			return
 		}
@@ -272,6 +357,13 @@ func (s *Scanner) Run(ctx context.Context, sc *scanner.ScanContext) (scanner.Sta
 		}
 		if len(mxHosts) > 0 || len(ips) > 0 {
 			if spf == "" {
+				if txtVerdict == verdictUnknown {
+					// Lookup failed (SERVFAIL/timeout/transport):
+					// SPF state is unknown, so no missing-SPF
+					// finding — warn instead (warn-and-skip).
+					warnings = append(warnings, fmt.Sprintf("dnsintel: SPF unknown — apex TXT lookup failed for %s: %v", domain, txtErr))
+					return
+				}
 				findings = append(findings, models.Finding{
 					ID:              "dns-spf-missing",
 					Title:           fmt.Sprintf("No SPF record for %s", domain),
@@ -326,7 +418,16 @@ func (s *Scanner) Run(ctx context.Context, sc *scanner.ScanContext) (scanner.Sta
 	func() {
 		cctx, cancel := ctxTimeout(5 * time.Second)
 		defer cancel()
-		records, err := net.DefaultResolver.LookupTXT(cctx, "_dmarc."+domain)
+		records, err := res.LookupTXT(cctx, "_dmarc."+domain)
+		if classifyLookup(err, len(records)) == verdictUnknown {
+			// Lookup failed (SERVFAIL/timeout/transport): DMARC
+			// state is unknown, so no missing-DMARC finding on
+			// either variant — warn instead (warn-and-skip).
+			// Genuine NXDOMAIN/NODATA still falls through to the
+			// absence findings below, unchanged.
+			warnings = append(warnings, fmt.Sprintf("dnsintel: DMARC lookup failed for _dmarc.%s (state unknown, no finding): %v", domain, err))
+			return
+		}
 		if err != nil || len(records) == 0 {
 			if len(mxHosts) > 0 {
 				findings = append(findings, models.Finding{

@@ -130,6 +130,8 @@ anpu scan https://staging.example.com \
 
 `--fail-on` is evaluated after the scan, reports, and scan history have been written. Informational findings are not thresholds for this gate.
 
+Per-stage and external-tool failures (nonzero exit, timeout, start failure, failed DNS lookup) do not abort the scan: they appear as warnings (terminal summary and the `warnings` field in JSON reports) naming the failure kind — exit code or timeout — with a bounded stderr tail. Process exit status remains governed by `--fail-on` and scan-level errors only.
+
 ### Report filenames
 
 Generated report names use the target host/path plus a timestamp, for example:

@@ -13,6 +13,7 @@ package integrations
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -193,10 +194,87 @@ func ToolVersion(ctx context.Context, binary string) string {
 // metadata) embedded in a version banner.
 var semverRe = regexp.MustCompile(`\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?`)
 
+// errToolTimeout marks a runCapture expiry (its own deadline or the
+// caller's) so callers can word the warning as a timeout instead of a
+// bare signal-kill. Wrapped together with the underlying run error, so
+// errors.As still finds *exec.ExitError through it.
+var errToolTimeout = errors.New("timed out")
+
+// maxStderrTailRunes bounds the stderr tail carried into warning text.
+// 500 runes matches the long-standing capture bound in this package
+// (runCapture, nuclei, ZAP) so reports stay bounded no matter how
+// chatty a failing tool is.
+const maxStderrTailRunes = 500
+
+// stderrTail bounds captured stderr for warning text: valid UTF-8,
+// whitespace collapsed, and the LAST maxRunes runes kept — the tail
+// carries the failure line while the head is usually banner noise.
+// Sanitizing first matters because Go toolchains can emit raw
+// non-UTF-8 bytes (e.g. gotator on Windows).
+func stderrTail(s string, maxRunes int) string {
+	s = strings.ToValidUTF8(strings.TrimSpace(s), "�")
+	s = strings.Join(strings.Fields(s), " ")
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return "…" + string(r[len(r)-maxRunes:])
+}
+
+// exitKind renders how a tool process ended: its numeric exit code
+// when the OS reports one (the honest, greppable form), else the
+// signal text ("signal: killed"). "" for non-exit errors (start
+// failures), which callers word separately.
+func exitKind(err error) string {
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) {
+		return ""
+	}
+	if code := ee.ExitCode(); code >= 0 {
+		return fmt.Sprintf("exit code %d", code)
+	}
+	return ee.Error()
+}
+
+// toolFailureNote renders one bounded warning line for a failed tool
+// run — nonzero exit, signal kill, start failure, or timeout — or ""
+// when the run succeeded (callers then add no warning noise). The
+// note always names the failure kind plus the stderr tail when the
+// tool produced any.
+func toolFailureNote(name string, err error, stderr string, timedOut bool) string {
+	if err == nil && !timedOut {
+		return ""
+	}
+	tail := stderrTail(stderr, maxStderrTailRunes)
+	var head string
+	switch {
+	case timedOut:
+		head = name + " timed out"
+		if kind := exitKind(err); kind != "" {
+			head += " (" + kind + ")"
+		}
+	case err != nil && exitKind(err) != "":
+		head = fmt.Sprintf("%s failed (%s)", name, exitKind(err))
+	case err != nil:
+		head = fmt.Sprintf("%s failed to start: %v", name, err)
+	default:
+		head = name + " timed out"
+	}
+	if tail != "" {
+		head += ": " + tail
+	}
+	return head
+}
+
+// runFailureNote is toolFailureNote for runCapture callers: the
+// timeout kind rides on errToolTimeout in the returned error.
+func runFailureNote(name string, err error, stderr string) string {
+	return toolFailureNote(name, err, stderr, errors.Is(err, errToolTimeout))
+}
+
 // runCapture executes the tool and returns its stdout. Stderr is captured
-// for diagnostics; over-long output is trimmed to 500 runes. Stderr is
-// sanitized to valid UTF-8 first — Go toolchains can emit raw non-UTF-8
-// bytes (e.g. gotator on Windows) that would otherwise pollute notes.
+// for diagnostics as a bounded tail (see stderrTail); expiry is marked
+// with errToolTimeout so callers can surface it via runFailureNote.
 func runCapture(ctx context.Context, timeout time.Duration, path string, args ...string) (stdout []byte, stderr string, err error) {
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -206,11 +284,10 @@ func runCapture(ctx context.Context, timeout time.Duration, path string, args ..
 	cmd.Stdout = &out
 	cmd.Stderr = &serr
 	err = cmd.Run()
-	stderr = strings.ToValidUTF8(strings.TrimSpace(serr.String()), "�")
-	if stderr != "" {
-		stderr = strings.Join(strings.Fields(stderr), " ")
-		stderr = truncateRunes(stderr, 500)
+	if err != nil && runCtx.Err() == context.DeadlineExceeded {
+		err = fmt.Errorf("%w after %s: %w", errToolTimeout, timeout, err)
 	}
+	stderr = stderrTail(serr.String(), maxStderrTailRunes)
 	return out.Bytes(), stderr, err
 }
 

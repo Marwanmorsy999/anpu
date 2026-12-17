@@ -14,7 +14,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/url"
 	"strings"
 	"time"
@@ -86,15 +85,12 @@ func (k *KatanaScanner) Run(ctx context.Context, sc *scanner.ScanContext) (scann
 		}
 		stdout, stderr, err := runCapture(ctx, k.Timeout, k.resolvedPath(), args...)
 		var warnings []string
-		if err != nil {
+		failNote := runFailureNote("katana", err, stderr)
+		if failNote != "" {
 			if len(stdout) == 0 {
-				msg := ""
-				if stderr != "" {
-					msg = " — " + stderr
-				}
-				warnings = append(warnings, fmt.Sprintf("katana run failed with no output: %v%s", err, msg))
+				warnings = append(warnings, failNote)
 			} else {
-				warnings = append(warnings, fmt.Sprintf("katana exited with an error (endpoints captured so far are still included): %v", err))
+				warnings = append(warnings, failNote+" (endpoints captured so far are still included)")
 			}
 		}
 		if eps := parseKatanaOutput(stdout); len(eps) > 0 {
@@ -103,7 +99,13 @@ func (k *KatanaScanner) Run(ctx context.Context, sc *scanner.ScanContext) (scann
 		if len(stdout) > 0 {
 			return scanner.StageResult{Endpoints: parseKatanaOutput(stdout), Warnings: warnings}, nil
 		}
-		// fall through to embedded on empty
+		// Fall through to embedded on empty — but carry the failure
+		// note along instead of dropping it (it used to vanish here).
+		res, rerr := k.runEmbedded(ctx, sc)
+		if failNote != "" {
+			res.Warnings = append([]string{failNote}, res.Warnings...)
+		}
+		return res, rerr
 	}
 	return k.runEmbedded(ctx, sc)
 }

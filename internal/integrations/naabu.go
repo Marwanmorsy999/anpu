@@ -61,6 +61,7 @@ func (n *NaabuScanner) Run(ctx context.Context, sc *scanner.ScanContext) (scanne
 	if host == "" {
 		return scanner.StageResult{}, nil
 	}
+	var failNote string
 	if n.availableExternal(ctx) {
 		topPorts := "100"
 		switch sc.Config.Profile {
@@ -68,15 +69,24 @@ func (n *NaabuScanner) Run(ctx context.Context, sc *scanner.ScanContext) (scanne
 			topPorts = "1000"
 		}
 		args := []string{"-host", host, "-silent", "-json", "-top-ports", topPorts, "-rate", "1000"}
-		stdout, _, err := runCapture(ctx, n.Timeout, n.resolvedPath(), args...)
+		stdout, stderr, err := runCapture(ctx, n.Timeout, n.resolvedPath(), args...)
+		failNote = runFailureNote("naabu", err, stderr)
 		if err == nil || len(bytes.TrimSpace(stdout)) > 0 {
 			if findings, warnings := parseNaabuOutput(stdout, host, sc.Target.Raw); len(findings) > 0 || len(warnings) > 0 {
+				if failNote != "" {
+					warnings = append(warnings, failNote)
+				}
 				return scanner.StageResult{Findings: findings, Warnings: warnings}, nil
 			}
 		}
 	}
-	// Embedded fallback: use built-in portscan logic (TCP connect, top 100)
-	return n.runEmbedded(ctx, sc)
+	// Embedded fallback: use built-in portscan logic (TCP connect, top 100).
+	// A failed external run still leaves its note on the stage.
+	res, rerr := n.runEmbedded(ctx, sc)
+	if failNote != "" {
+		res.Warnings = append([]string{failNote}, res.Warnings...)
+	}
+	return res, rerr
 }
 
 func (n *NaabuScanner) runEmbedded(ctx context.Context, sc *scanner.ScanContext) (scanner.StageResult, error) {

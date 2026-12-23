@@ -312,8 +312,10 @@ func runFailureNote(name string, err error, stderr string) string {
 }
 
 // runCapture executes the tool and returns its stdout. Stderr is captured
-// for diagnostics as a bounded tail (see stderrTail); expiry is marked
-// with errToolTimeout so callers can surface it via runFailureNote.
+// for diagnostics as a bounded tail (see stderrTail); tool-timeout expiry
+// is marked with errToolTimeout and caller scan-budget expiry with
+// errScanTimeLimit so callers can surface the actual stop cause via
+// runFailureNote.
 func runCapture(ctx context.Context, timeout time.Duration, path string, args ...string) (stdout []byte, stderr string, err error) {
 	runCtx, cancel := context.WithTimeoutCause(ctx, timeout, errToolTimeout)
 	defer cancel()

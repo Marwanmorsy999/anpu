@@ -16,6 +16,7 @@ Global flags are available on every command.
 | Flag | Default | Purpose |
 |---|---|---|
 | `--config <path>` | `anpu.yaml` if present | Use a specific YAML configuration file. |
+| `--data-dir <dir>` | `os.UserConfigDir()/anpu` | Data directory for the scan-history DB and caches; overrides `ANPU_HOME` and the fallback paths listed below. |
 | `--verbose` | `false` | Show per-stage finding and warning counts. |
 | `--version` | — | Print the ANPU version. Identical output to `anpu version`. |
 | `--help` | — | Show command help. |
@@ -73,6 +74,9 @@ anpu scan
 | `--html` | `true` | Write an HTML report. |
 | `--json` | `false` | Write a JSON report. |
 | `--sarif` | `false` | Write a SARIF 2.1.0 report. |
+| `--csv` | `false` | Write a CSV finding export (one row per finding). |
+| `--md` | `false` | Write a Markdown finding summary. |
+| `--junit` | `false` | Write a JUnit XML export for CI parsing. |
 | `--output <dir>` | `./reports` | Directory for generated reports. |
 | `--no-nuclei` | `false` | Disable Nuclei for this scan. |
 | `--no-katana` | `false` | Disable the katana crawl integration for this scan. |
@@ -184,7 +188,7 @@ anpu show scan-1234567890-1 --severity high --limit 20 --long
 | Flag | Default | Purpose |
 |---|---|---|
 | `--export <path>` | empty | Re-render the stored scan to a file instead of printing the summary. |
-| `--format <format>` | `html` | Export format: `html`, `json`, `sarif`, `csv`, or `md`. |
+| `--format <format>` | `html` | Export format: `html`, `json`, `sarif`, `csv`, `md`, or `junit`. |
 | `--severity <floor>` | empty | Only print findings at/above `low`, `medium`, `high`, or `critical`. |
 | `--limit <n>` | `50` | Max findings to print (`0` = all). |
 | `--long` | `false` | Print full finding IDs (for `--risk-accept` files), URLs, and evidence excerpts. |

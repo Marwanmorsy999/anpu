@@ -39,6 +39,7 @@ modules:
   sri: true
   backup: false
   active: false
+  idor: false         # BOLA/IDOR id+1 replay (read-only GETs; off on safe, on for advanced/ultra)
   nuclei: false
   katana: false
   httpx: false
@@ -122,6 +123,7 @@ modules:
   swscope: true      # service workers (advanced/ultra)
   timeoracle: true   # timing oracle (advanced/ultra)
   jwtconfirm: true   # alg:none differential (advanced/ultra + adversarial)
+  jsluice: true      # JS URL joinery + secret harvest, native port (9 reqs)
   codesecrets: true  # local code review (safe+, needs ANPU_CODE_DIR)
 
 report:

@@ -201,6 +201,11 @@ func (p *Pipeline) Run(
 	// Resume: preload completed stage results; matching stages merge
 	// without running (progress reports them as resumed skips).
 	resumed := map[string]StageResult{}
+	// Incomplete stages from a checkpoint (ghost shards that failed
+	// while other shards succeeded) are NOT treated as done: only
+	// their failed shards re-run, and the partial results already in
+	// the checkpoint are kept.
+	retryIncomplete := map[string]StageResult{}
 	if p.ResumeFile != "" {
 		if loaded, rerr := loadCheckpoint(p.ResumeFile); rerr != nil {
 			summary.Warnings = append(summary.Warnings, fmt.Sprintf("resume: %v (starting fresh)", rerr))
@@ -209,6 +214,12 @@ func (p *Pipeline) Run(
 				summary.Warnings = append(summary.Warnings, fmt.Sprintf("resume: checkpoint target %q != %q", loaded.Target, target.Raw))
 			}
 			resumed = loaded.Stages
+			for label, prev := range resumed {
+				if prev.Incomplete {
+					retryIncomplete[label] = prev
+					delete(resumed, label)
+				}
+			}
 		}
 	}
 
@@ -228,8 +239,10 @@ func (p *Pipeline) Run(
 	// partitioned into the unscored appendix at merge time so stage
 	// progress, dedup, scoring, and counts below only ever see the
 	// target finding set.
-	merge := func(stage Stage, result StageResult) {
-		completed[stage.Label] = result
+	merge := func(stage Stage, result StageResult, complete bool) {
+		if complete {
+			completed[stage.Label] = result
+		}
 		for _, f := range result.Findings {
 			if f.IsLocalCode() {
 				summary.CodeFindings = append(summary.CodeFindings, f)
@@ -256,7 +269,7 @@ func (p *Pipeline) Run(
 		if sc.ArtifactPool == nil {
 			sc.ArtifactPool = pool
 		}
-		if p.CheckpointFile != "" {
+		if complete && p.CheckpointFile != "" {
 			saveCheckpoint(p.CheckpointFile, target.Raw, string(cfg.Profile), completed)
 		}
 	}
@@ -294,13 +307,20 @@ func (p *Pipeline) Run(
 		snap.StageLabel = stage.Label
 		sctx, cancel, budgetBound := stageCtx(ctx)
 		defer cancel()
-		isGhostActive := anpuhttp.IsGhost() && anpuhttp.GhostWorkers > 1 && stage.Label == "Active"
 		var result StageResult
 		var err error
-		if isGhostActive && len(snap.Endpoints) > 0 {
-			result, err = p.runGhostSharded(sctx, stage, snap)
+		if prev, ok := retryIncomplete[stage.Label]; ok && len(prev.PendingShards) > 0 {
+			// Resume of an incomplete ghost-sharded stage: retry only
+			// the shards that failed and keep the partial results
+			// earned by the shards that succeeded.
+			result = p.retryIncompleteShards(sctx, stage, snap, prev)
 		} else {
-			result, err = stage.Scanner.Run(sctx, snap)
+			isGhostActive := anpuhttp.IsGhost() && anpuhttp.GhostWorkers > 1 && stage.Label == "Active"
+			if isGhostActive && len(snap.Endpoints) > 0 {
+				result, err = p.runGhostSharded(sctx, stage, snap)
+			} else {
+				result, err = stage.Scanner.Run(sctx, snap)
+			}
 		}
 		// Budget-truncated stage that still returned partial results:
 		// say so explicitly (the end-of-run coverage warning covers
@@ -343,7 +363,7 @@ func (p *Pipeline) Run(
 			continue
 		}
 		if prev, ok := resumed[stage.Label]; ok {
-			merge(stage, prev)
+			merge(stage, prev, true)
 			if progress != nil {
 				progress(StageProgress{StageName: stage.Label, Skipped: true, Reason: "resumed from checkpoint", Phase: stage.Phase})
 			}
@@ -382,10 +402,15 @@ func (p *Pipeline) Run(
 					covDone[st.Phase]++
 					if rerr != nil {
 						// A stage returning partial results alongside
-						// its error must not lose the warnings it
-						// already accumulated.
+						// its error keeps them (findings and warnings),
+						// but is not checkpointed as complete: resume
+						// retries it.
 						summary.Warnings = appendWarningsDeduped(summary.Warnings, res.Warnings...)
 						summary.Warnings = append(summary.Warnings, fmt.Sprintf("%s: %v", st.Label, rerr))
+						if stageHasData(res) {
+							merge(st, res, false)
+							summary.Warnings = append(summary.Warnings, fmt.Sprintf("%s: partial results kept, stage not checkpointed (retries on --resume)", st.Label))
+						}
 						if progress != nil {
 							progress(StageProgress{StageName: st.Label, Err: rerr, Phase: st.Phase})
 						}
@@ -398,7 +423,7 @@ func (p *Pipeline) Run(
 						}
 						continue
 					}
-					merge(st, res)
+					merge(st, res, true)
 					if progress != nil {
 						postDedupCount := len(dedup(summary.Findings))
 						progress(StageProgress{
@@ -425,9 +450,14 @@ func (p *Pipeline) Run(
 		covDone[stage.Phase]++
 		if err != nil {
 			// A stage returning partial results alongside its error
-			// must not lose the warnings it already accumulated.
+			// keeps them (findings and warnings), but is not
+			// checkpointed as complete: resume retries it.
 			summary.Warnings = appendWarningsDeduped(summary.Warnings, result.Warnings...)
 			summary.Warnings = append(summary.Warnings, fmt.Sprintf("%s: %v", stage.Label, err))
+			if stageHasData(result) {
+				merge(stage, result, false)
+				summary.Warnings = append(summary.Warnings, fmt.Sprintf("%s: partial results kept, stage not checkpointed (retries on --resume)", stage.Label))
+			}
 			if progress != nil {
 				progress(StageProgress{StageName: stage.Label, Err: err, Phase: stage.Phase})
 			}
@@ -444,7 +474,7 @@ func (p *Pipeline) Run(
 			continue
 		}
 
-		merge(stage, result)
+		merge(stage, result, true)
 
 		if progress != nil {
 			postDedupCount := len(dedup(summary.Findings))
@@ -584,8 +614,17 @@ func (p *Pipeline) runGroup(ctx context.Context, group []Stage, sc *ScanContext,
 	return out
 }
 
-// runGhostSharded runs the Active stage sharded across ghost workers
-// (extracted unchanged from the sequential path).
+// stageHasData reports whether a stage result carries artifacts
+// (beyond warnings) worth preserving when the stage also errored.
+func stageHasData(res StageResult) bool {
+	return len(res.Findings) > 0 || len(res.Technologies) > 0 ||
+		len(res.Endpoints) > 0 || len(res.Subdomains) > 0
+}
+
+// runGhostSharded runs the Active stage sharded across ghost workers.
+// Failed shards do not fail the stage: their results merge with the
+// successful shards' and the failure is recorded on the result so
+// checkpoint/resume can retry only the failed shards.
 func (p *Pipeline) runGhostSharded(ctx context.Context, stage Stage, sc *ScanContext) (StageResult, error) {
 	numWorkers := anpuhttp.GhostWorkers
 	if numWorkers > len(sc.Endpoints) {
@@ -595,10 +634,28 @@ func (p *Pipeline) runGhostSharded(ctx context.Context, stage Stage, sc *ScanCon
 	for i, ep := range sc.Endpoints {
 		shards[i%numWorkers] = append(shards[i%numWorkers], ep)
 	}
+	groups := make([][]models.Endpoint, 0, numWorkers)
+	for _, shard := range shards {
+		if len(shard) > 0 {
+			groups = append(groups, shard)
+		}
+	}
+	combined, _ := p.runShardGroups(ctx, stage, sc, groups)
+	return combined, nil
+}
+
+// runShardGroups executes one stage per endpoint group concurrently
+// and merges every group's results (including partial results from a
+// failed group). Failed groups are recorded as URL lists on the
+// returned StageResult (Incomplete=true, PendingShards) and as one
+// warning per failure, so checkpoint/resume retries only those shards
+// while keeping the work the successful shards already did.
+func (p *Pipeline) runShardGroups(ctx context.Context, stage Stage, sc *ScanContext, groups [][]models.Endpoint) (StageResult, [][]string) {
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var combined StageResult
-	for _, shard := range shards {
+	var failed [][]string
+	for _, shard := range groups {
 		if len(shard) == 0 {
 			continue
 		}
@@ -620,24 +677,87 @@ func (p *Pipeline) runGhostSharded(ctx context.Context, stage Stage, sc *ScanCon
 			mu.Lock()
 			// Shard results always merge: one failing shard must not
 			// discard the other shards' findings. The failure rides
-			// the warning surface instead of failing the whole stage
+			// the warning surface and marks the stage incomplete
 			// (warn-and-skip posture, consistent with sequential
-			// stages) — previously combinedErr made the caller drop
-			// every shard's partial results.
+			// stages) so resume retries only the failed shard.
 			combined.Findings = append(combined.Findings, res.Findings...)
 			combined.Technologies = append(combined.Technologies, res.Technologies...)
 			combined.Endpoints = append(combined.Endpoints, res.Endpoints...)
 			combined.Subdomains = append(combined.Subdomains, res.Subdomains...)
 			combined.Warnings = appendWarningsDeduped(combined.Warnings, res.Warnings...)
 			if e != nil {
+				combined.Incomplete = true
+				urls := make([]string, 0, len(sh))
+				for _, ep := range sh {
+					urls = append(urls, ep.URL)
+				}
+				failed = append(failed, urls)
 				combined.Warnings = appendWarningsDeduped(combined.Warnings,
-					fmt.Sprintf("%s shard failed: %v", stage.Label, e))
+					fmt.Sprintf("%s shard failed: %v (stage incomplete — failed shards retry on --resume)", stage.Label, e))
 			}
 			mu.Unlock()
 		}(shard)
 	}
 	wg.Wait()
-	return combined, nil
+	sort.Slice(failed, func(i, j int) bool {
+		return strings.Join(failed[i], "\x00") < strings.Join(failed[j], "\x00")
+	})
+	combined.PendingShards = failed
+	return combined, failed
+}
+
+// retryIncompleteShards retries only the shard groups recorded as
+// failed in an incomplete checkpoint result, merging the retried
+// output with the partial results already kept. Groups resolve to
+// the full endpoint records in the current scan context when the URL
+// is present (same URL), else to a minimal endpoint carrying the URL.
+func (p *Pipeline) retryIncompleteShards(ctx context.Context, stage Stage, sc *ScanContext, prev StageResult) StageResult {
+	byURL := make(map[string]models.Endpoint, len(sc.Endpoints))
+	for _, ep := range sc.Endpoints {
+		byURL[ep.URL] = ep
+	}
+	groups := make([][]models.Endpoint, 0, len(prev.PendingShards))
+	for _, urls := range prev.PendingShards {
+		g := make([]models.Endpoint, 0, len(urls))
+		for _, u := range urls {
+			if ep, ok := byURL[u]; ok {
+				g = append(g, ep)
+			} else {
+				g = append(g, models.Endpoint{URL: u})
+			}
+		}
+		if len(g) > 0 {
+			groups = append(groups, g)
+		}
+	}
+	retried, remaining := p.runShardGroups(ctx, stage, sc, groups)
+	// Drop the prior run's shard-failure warnings: the retried shards
+	// either succeeded now (stale failure is gone) or failed again
+	// (runShardGroups appended the fresh failure warning).
+	failPrefix := stage.Label + " shard failed:"
+	keptWarnings := make([]string, 0, len(prev.Warnings))
+	for _, w := range prev.Warnings {
+		if !strings.HasPrefix(w, failPrefix) {
+			keptWarnings = append(keptWarnings, w)
+		}
+	}
+	combined := StageResult{
+		Findings:      append([]models.Finding(nil), prev.Findings...),
+		Technologies:  append([]models.Technology(nil), prev.Technologies...),
+		Endpoints:     append([]models.Endpoint(nil), prev.Endpoints...),
+		Subdomains:    append([]string(nil), prev.Subdomains...),
+		Warnings:      appendWarningsDeduped(keptWarnings, retried.Warnings...),
+		Incomplete:    len(remaining) > 0,
+		PendingShards: remaining,
+	}
+	combined.Findings = append(combined.Findings, retried.Findings...)
+	combined.Technologies = append(combined.Technologies, retried.Technologies...)
+	combined.Endpoints = append(combined.Endpoints, retried.Endpoints...)
+	combined.Subdomains = append(combined.Subdomains, retried.Subdomains...)
+	if len(remaining) == 0 {
+		combined.PendingShards = nil
+	}
+	return combined
 }
 
 // checkpointFile is the on-disk resume format: completed stage results

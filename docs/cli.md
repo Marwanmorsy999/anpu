@@ -132,6 +132,13 @@ anpu scan https://staging.example.com \
 
 Per-stage and external-tool failures (nonzero exit, timeout, start failure, failed DNS lookup) do not abort the scan: they appear as warnings (terminal summary and the `warnings` field in JSON reports) naming the failure kind — exit code or timeout — with a bounded stderr tail. Process exit status remains governed by `--fail-on` and scan-level errors only.
 
+**Stage failure and partial-result contract:**
+
+- A stage that returns findings/warnings alongside an error keeps those partial results; the pipeline adds the error as a warning plus a note that the stage is incomplete. The stage is **not** written to the checkpoint as completed, so `--resume` re-runs it.
+- Ghost-sharded `Active` runs (multiple workers) keep the successful shards' findings when another shard fails. The checkpoint records the stage as incomplete with only the failed shard's endpoints, and `--resume` retries **only those shards** while keeping the partial results from the successful shards. A shard that fails again stays pending; the stage is never marked complete.
+- Progress events carry the stage error (`Err`) for failed stages; a resumed incomplete shard run reports completion with its warning count.
+- The scan summary `status` is `completed` when the run reached the end of the pipeline; stage failures are visible in `warnings`, not hidden. The process exit code policy is unchanged (scan-level errors and `--fail-on` only).
+
 ### Report filenames
 
 Generated report names use the target host/path plus a timestamp, for example:

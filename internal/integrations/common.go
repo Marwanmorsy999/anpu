@@ -209,11 +209,16 @@ type wrapperDNS interface {
 
 var wrapperResolver wrapperDNS = net.DefaultResolver
 
-// errToolTimeout marks a runCapture expiry (its own deadline or the
-// caller's) so callers can word the warning as a timeout instead of a
-// bare signal-kill. Wrapped together with the underlying run error, so
-// errors.As still finds *exec.ExitError through it.
-var errToolTimeout = errors.New("timed out")
+// errToolTimeout marks a runCapture expiry of the tool's own timeout
+// so callers can word the warning as a tool timeout instead of a bare
+// signal-kill. errScanTimeLimit marks expiry of the caller's deadline
+// (the overall scan time limit/budget) so the warning never falsely
+// claims the tool reached its own timeout. Both wrap the underlying
+// run error, so errors.As still finds *exec.ExitError through them.
+var (
+	errToolTimeout   = errors.New("timed out")
+	errScanTimeLimit = errors.New("scan time limit expired")
+)
 
 // maxStderrTailRunes bounds the stderr tail carried into warning text.
 // 500 runes matches the long-standing capture bound in this package
@@ -263,6 +268,11 @@ func toolFailureNote(name string, err error, stderr string, timedOut bool) strin
 	tail := stderrTail(stderr, maxStderrTailRunes)
 	var head string
 	switch {
+	case errors.Is(err, errScanTimeLimit):
+		head = name + ": scan time limit expired"
+		if kind := exitKind(err); kind != "" {
+			head += " (" + kind + ")"
+		}
 	case timedOut:
 		head = name + " timed out"
 		if kind := exitKind(err); kind != "" {
@@ -299,8 +309,13 @@ func runCapture(ctx context.Context, timeout time.Duration, path string, args ..
 	cmd.Stdout = &out
 	cmd.Stderr = &serr
 	err = cmd.Run()
-	if err != nil && runCtx.Err() == context.DeadlineExceeded {
-		err = fmt.Errorf("%w after %s: %w", errToolTimeout, timeout, err)
+	if err != nil {
+		switch {
+		case errors.Is(ctx.Err(), context.DeadlineExceeded):
+			err = fmt.Errorf("%w: %w", errScanTimeLimit, err)
+		case runCtx.Err() == context.DeadlineExceeded:
+			err = fmt.Errorf("%w after %s: %w", errToolTimeout, timeout, err)
+		}
 	}
 	stderr = stderrTail(serr.String(), maxStderrTailRunes)
 	return out.Bytes(), stderr, err

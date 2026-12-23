@@ -352,6 +352,60 @@ func TestWrappersNonzeroExitNoOutputFallsBackWithWarning(t *testing.T) {
 	})
 }
 
+// Caller scan time limit stopping a wrapper tool: the warning names
+// scan time limit expiry and never claims the tool reached its own
+// timeout (tool timeout is much longer than the caller deadline).
+func TestWrappersScanTimeLimitNotToolTimeout(t *testing.T) {
+	t.Setenv("ANPU_TOOL_BUDGET_SEC", "0")
+	withStubWrapperDNS(t)
+	tool := writeFakeTool(t, "faketool")
+
+	t.Run("dnsx", func(t *testing.T) {
+		t.Setenv("ANPU_TEST_TOOLMODE", "sleeper-noout")
+		s := &DNSxScanner{BinaryPath: tool, Timeout: 60 * time.Second}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		res, err := s.Run(ctx, wrapperScanContext("example.com"))
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		w := warningsText(res)
+		if !strings.Contains(w, "scan time limit expired") {
+			t.Fatalf("warnings = %q, want scan time limit expiry named", res.Warnings)
+		}
+		if strings.Contains(w, "timed out") {
+			t.Fatalf("warnings = %q, must not claim the tool reached its own timeout", res.Warnings)
+		}
+		if !strings.Contains(w, "slow-noout-tail") {
+			t.Fatalf("warnings = %q, want stderr tail preserved", res.Warnings)
+		}
+	})
+
+	t.Run("nuclei", func(t *testing.T) {
+		t.Setenv("ANPU_TEST_TOOLMODE", "nuclei-sleeper")
+		s := &NucleiScanner{BinaryPath: tool, Timeout: 60 * time.Second}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		res, err := s.Run(ctx, wrapperScanContext("example.com"))
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if !hasFindingID(res, "nuclei-fake-tpl") {
+			t.Fatalf("nuclei findings lost: %+v", res.Findings)
+		}
+		w := warningsText(res)
+		if !strings.Contains(w, "scan time limit expired") {
+			t.Fatalf("warnings = %q, want scan time limit expiry named", res.Warnings)
+		}
+		if strings.Contains(w, "timed out") {
+			t.Fatalf("warnings = %q, must not claim the tool reached its own timeout", res.Warnings)
+		}
+		if !strings.Contains(w, "nuclei-slow-tail") {
+			t.Fatalf("warnings = %q, want stderr tail preserved", res.Warnings)
+		}
+	})
+}
+
 // verifyHosts uses the wrapper resolver seam: reachable hosts are kept
 // (no real DNS in tests).
 func TestVerifyHostsUsesStubResolver(t *testing.T) {

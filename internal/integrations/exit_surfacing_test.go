@@ -42,6 +42,11 @@ func TestToolModeHelper(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "fatal: slow-noout-tail")
 		time.Sleep(30 * time.Second)
 		os.Exit(0)
+	case "nuclei-sleeper":
+		fmt.Fprintln(os.Stderr, "fatal: nuclei-slow-tail")
+		fmt.Println(`{"template-id":"fake-tpl","info":{"name":"Fake template","severity":"low"},"matched-at":"https://example.com/found"}`)
+		time.Sleep(30 * time.Second)
+		os.Exit(0)
 	case "noout-stderr":
 		fmt.Fprintln(os.Stderr, "warning: chatty-no-output")
 		os.Exit(0)
@@ -299,6 +304,37 @@ func TestRunCaptureTimeoutSentinel(t *testing.T) {
 	note := runFailureNote("sleeper", runErr, "some stderr tail")
 	if !strings.Contains(note, "timed out") {
 		t.Fatalf("note = %q, want timeout wording", note)
+	}
+}
+
+// A caller deadline (the overall scan time limit/budget) expiring
+// before the tool's own timeout must be reported as scan time limit
+// expiry, never as the tool reaching its own timeout.
+func TestRunCaptureScanTimeLimitNotToolTimeout(t *testing.T) {
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ANPU_TEST_SLEEPER", "1")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	_, _, runErr := runCapture(ctx, 5*time.Second, bin, "-test.run=^TestBudgetSleeperHelper$")
+	if runErr == nil {
+		t.Fatal("want error from scan-limit-cancelled runCapture")
+	}
+	if !errors.Is(runErr, errScanTimeLimit) {
+		t.Fatalf("err = %v, want errScanTimeLimit wrap", runErr)
+	}
+	if errors.Is(runErr, errToolTimeout) {
+		t.Fatalf("err = %v, scan limit must not wrap errToolTimeout", runErr)
+	}
+	note := runFailureNote("sleeper", runErr, "some stderr tail")
+	if !strings.Contains(note, "scan time limit expired") {
+		t.Fatalf("note = %q, want scan time limit expiry wording", note)
+	}
+	if strings.Contains(note, "timed out") {
+		t.Fatalf("note = %q, must not claim tool timed out", note)
 	}
 }
 

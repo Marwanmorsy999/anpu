@@ -19,6 +19,7 @@ package integrations
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -492,8 +493,21 @@ func (g *GenericScanner) execute(ctx context.Context, sc *scanner.ScanContext, b
 	// a stage warning; the empty-output branch below folds it into
 	// the skip reason. Exit 0 leaves the note empty (no noise).
 	timedOut := runCtx.Err() == context.DeadlineExceeded
-	g.lastFailNote = toolFailureNote(spec.Name, runErr, stderr.String(), timedOut)
+	scanLimit := errors.Is(ctx.Err(), context.DeadlineExceeded)
+	noteErr := runErr
+	if scanLimit && runErr != nil {
+		noteErr = fmt.Errorf("%w: %w", errScanTimeLimit, runErr)
+		timedOut = false
+	}
+	g.lastFailNote = toolFailureNote(spec.Name, noteErr, stderr.String(), timedOut)
 	if len(bytes.TrimSpace(out)) == 0 {
+		if scanLimit {
+			msg := fmt.Sprintf("%s: scan time limit expired with no output", spec.Name)
+			if tail := stderrTail(stderr.String(), maxStderrTailRunes); tail != "" {
+				msg += ": " + tail
+			}
+			return nil, repro, msg
+		}
 		if timedOut {
 			msg := fmt.Sprintf("%s timed out after %ds with no output", spec.Name, timeout)
 			if tail := stderrTail(stderr.String(), maxStderrTailRunes); tail != "" {

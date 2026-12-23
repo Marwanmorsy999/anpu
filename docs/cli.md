@@ -109,7 +109,7 @@ anpu scan
 | `--enable <a,b>` | empty | Enable modules (e.g. `--enable archiveurls,certsan`). |
 | `--disable <a,b>` | empty | Disable modules (e.g. `--disable brokenlink,originip`). |
 | `--parallel N` | `8` | Run snapshot-safe stages concurrently with N workers (max 32); merging stays in stage order so output is deterministic. |
-| `--budget <dur>` | `0` | Cap total scan wall time, e.g. `15m` (hard deadline: an in-flight stage is cancelled at the deadline and keeps its partial results with a warning; queued stages stop with per-phase coverage in warnings; `0` = uncapped). Makes capped scans viable in CI. |
+| `--budget <dur>` | `0` | Cap total scan wall time, e.g. `15m` (hard deadline: an in-flight stage is cancelled at the deadline and keeps its partial results with a warning; an external tool stopped by this limit warns that the scan time limit expired, not that the tool reached its own timeout; queued stages stop with per-phase coverage in warnings; `0` = uncapped). Makes capped scans viable in CI. |
 | `--checkpoint <path>` | empty | Write per-stage checkpoint snapshots here as the scan runs. |
 | `--resume <path>` | empty | Resume an interrupted scan from a checkpoint file (completed stages merge without re-running). |
 | `--risk-accept <path>` | empty | Suppress finding IDs listed in a YAML accept file (`accept: [{id, reason, expires}]`); expired entries re-arm with a warning. |
@@ -130,7 +130,7 @@ anpu scan https://staging.example.com \
 
 `--fail-on` is evaluated after the scan, reports, and scan history have been written. Informational findings are not thresholds for this gate.
 
-Per-stage and external-tool failures (nonzero exit, timeout, start failure, failed DNS lookup) do not abort the scan: they appear as warnings (terminal summary and the `warnings` field in JSON reports) naming the failure kind — exit code or timeout — with a bounded stderr tail. Process exit status remains governed by `--fail-on` and scan-level errors only.
+Per-stage and external-tool failures (nonzero exit, tool timeout, scan time limit expiry, start failure, failed DNS lookup) do not abort the scan: they appear as warnings (terminal summary and the `warnings` field in JSON reports) naming the failure kind — exit code, tool timeout, or scan time limit expiry — with a bounded stderr tail. When the overall scan time limit (`--budget`) stops an external tool, the warning says the scan time limit expired and does not claim the tool reached its own timeout. Process exit status remains governed by `--fail-on` and scan-level errors only.
 
 **Stage failure and partial-result contract:**
 

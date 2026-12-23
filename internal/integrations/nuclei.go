@@ -14,6 +14,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -156,7 +157,13 @@ func (n *NucleiScanner) Run(ctx context.Context, sc *scanner.ScanContext) (scann
 	if waitErr != nil {
 		// Surface the failure kind (exit code / signal / timeout) plus
 		// the bounded stderr tail; partial results stay included.
-		if note := toolFailureNote("nuclei", waitErr, stderr.String(), runCtx.Err() == context.DeadlineExceeded); note != "" {
+		noteErr := waitErr
+		timedOut := runCtx.Err() == context.DeadlineExceeded
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			noteErr = fmt.Errorf("%w: %w", errScanTimeLimit, waitErr)
+			timedOut = false
+		}
+		if note := toolFailureNote("nuclei", noteErr, stderr.String(), timedOut); note != "" {
 			warnings = append(warnings, note+" (results captured so far are still included)")
 		}
 	}

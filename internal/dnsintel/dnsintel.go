@@ -200,15 +200,19 @@ func (s *Scanner) Run(ctx context.Context, sc *scanner.ScanContext) (scanner.Sta
 
 	// --- MX ---
 	var mxHosts []string
+	// mxVerdict records how the MX lookup ended so the DMARC absence
+	// decision can distinguish confirmed absence from unknown state.
+	mxVerdict := verdictUnknown
 	func() {
 		cctx, cancel := ctxTimeout(5 * time.Second)
 		defer cancel()
 		mxs, err := res.LookupMX(cctx, domain)
+		mxVerdict = classifyLookup(err, len(mxs))
 		if err != nil {
 			// MX presence gates the SPF/DMARC absence findings below,
 			// so an MX failure is a warning, not silent "no mail
 			// infrastructure" (which would mislabel the variants).
-			if classifyLookup(err, 0) == verdictUnknown {
+			if mxVerdict == verdictUnknown {
 				warnings = append(warnings, fmt.Sprintf("dnsintel: MX lookup failed: %v", err))
 			}
 			return
@@ -429,7 +433,8 @@ func (s *Scanner) Run(ctx context.Context, sc *scanner.ScanContext) (scanner.Sta
 			return
 		}
 		if err != nil || len(records) == 0 {
-			if len(mxHosts) > 0 {
+			switch mxVerdict {
+			case verdictPresent:
 				findings = append(findings, models.Finding{
 					ID:              "dns-dmarc-missing",
 					Title:           fmt.Sprintf("No DMARC record for %s", domain),
@@ -444,7 +449,7 @@ func (s *Scanner) Run(ctx context.Context, sc *scanner.ScanContext) (scanner.Sta
 					DetectionMethod: "net.Resolver LookupTXT _dmarc",
 					Remediation:     "Publish _dmarc.<domain> TXT such as 'v=DMARC1; p=quarantine; rua=mailto:dmarc@" + domain + "' and align SPF/DKIM.",
 				})
-			} else {
+			case verdictAbsent:
 				// Same canonical title as the with-MX variant (and the
 				// emailauth finding) so all three merge into one row; the
 				// no-mail-infra nuance stays in the description.
@@ -460,6 +465,11 @@ func (s *Scanner) Run(ctx context.Context, sc *scanner.ScanContext) (scanner.Sta
 					Source:          models.SourceCustom,
 					DetectionMethod: "net.Resolver LookupTXT _dmarc",
 				})
+			default:
+				// MX state is unknown (SERVFAIL/timeout/transport): the
+				// MX warning is already recorded and absence of MX is
+				// not established, so neither DMARC absence finding
+				// is supported.
 			}
 			return
 		}

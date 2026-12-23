@@ -134,6 +134,15 @@ func hasFinding(res scanner.StageResult, id string) bool {
 	return false
 }
 
+func findingByID(res scanner.StageResult, id string) *models.Finding {
+	for i := range res.Findings {
+		if res.Findings[i].ID == id {
+			return &res.Findings[i]
+		}
+	}
+	return nil
+}
+
 func warningsJoin(res scanner.StageResult) string {
 	return strings.Join(res.Warnings, "\n")
 }
@@ -157,6 +166,9 @@ func TestRunDMARCErrorVsAbsence(t *testing.T) {
 		res := runStub(t, stub)
 		if !hasFinding(res, "dns-dmarc-missing") {
 			t.Fatalf("want dns-dmarc-missing on NXDOMAIN, findings: %+v", res.Findings)
+		}
+		if hasFinding(res, "dns-dmarc-absent") {
+			t.Fatalf("MX-present absence must not emit dns-dmarc-absent: %+v", res.Findings)
 		}
 		for _, f := range res.Findings {
 			if f.ID == "dns-dmarc-missing" && (f.Severity != models.SeverityLow ||
@@ -330,6 +342,16 @@ func TestRunMXLookupFailureClassification(t *testing.T) {
 		if !hasFinding(res, "dns-dmarc-absent") {
 			t.Fatalf("DMARC absent finding must fire with genuine MX NXDOMAIN: %+v", res.Findings)
 		}
+		if hasFinding(res, "dns-dmarc-missing") {
+			t.Fatalf("genuine MX NXDOMAIN must not emit dns-dmarc-missing: %+v", res.Findings)
+		}
+		f := findingByID(res, "dns-dmarc-absent")
+		if f == nil || f.Title != "No DMARC record for example.com" ||
+			f.Severity != models.SeverityInfo || f.Confidence != models.ConfidenceHigh ||
+			f.Evidence.Location != "DNS TXT (DMARC)" ||
+			f.Evidence.Observed != "no TXT at _dmarc.example.com" {
+			t.Fatalf("genuine MX-absence finding contract changed: %+v", f)
+		}
 	})
 
 	t.Run("SPF unknown still warns with IP-only gate (no MX)", func(t *testing.T) {
@@ -362,6 +384,97 @@ func TestRunSPFAnsweredWithoutRecordFires(t *testing.T) {
 	res := runStub(t, stub)
 	if !hasFinding(res, "dns-spf-missing") {
 		t.Fatalf("want dns-spf-missing when TXT answered without SPF, findings: %+v", res.Findings)
+	}
+}
+
+// Genuine DMARC absence with an unknown MX lookup must not infer MX
+// absence from the empty mxHosts slice: preserve the MX warning and
+// emit neither DMARC absence finding.
+func TestRunMXUnknownWithDMARCAbsenceSuppressesAbsenceFindings(t *testing.T) {
+	mxFailures := map[string]error{
+		"servfail":  servfailErr(),
+		"timeout":   timeoutErr(),
+		"transport": errors.New("dial udp 8.8.8.8:53: connection refused"),
+	}
+	dmarcAbsence := map[string]func(*stubResolver){
+		"nxdomain": func(s *stubResolver) { s.txtErr["_dmarc.example.com"] = nxdomainErr() },
+		"empty success": func(s *stubResolver) {
+			s.txt["_dmarc.example.com"] = []string{}
+		},
+	}
+
+	for mxName, mxErr := range mxFailures {
+		for dmarcName, makeDMARCAbsent := range dmarcAbsence {
+			t.Run(mxName+"/"+dmarcName, func(t *testing.T) {
+				stub := &stubResolver{
+					txt:       map[string][]string{"example.com": {"v=spf1 -all"}},
+					txtErr:    map[string]error{},
+					mxErr:     mxErr,
+					mxPresent: false,
+				}
+				makeDMARCAbsent(stub)
+				res := runStub(t, stub)
+				warn := warningsJoin(res)
+				if !strings.Contains(warn, "MX lookup failed") {
+					t.Fatalf("want MX lookup warning preserved, got %q", res.Warnings)
+				}
+				if strings.Contains(warn, "DMARC lookup failed") {
+					t.Fatalf("genuine DMARC absence must not warn as unknown: %q", res.Warnings)
+				}
+				if hasFinding(res, "dns-dmarc-missing") || hasFinding(res, "dns-dmarc-absent") {
+					t.Fatalf("unknown MX must suppress both DMARC absence findings: %+v", res.Findings)
+				}
+				if hasFinding(res, "dns-mx-records") {
+					t.Fatalf("failed MX lookup must not emit an MX records finding: %+v", res.Findings)
+				}
+				for _, f := range res.Findings {
+					claim := strings.ToLower(f.Title + " " + f.Description)
+					if strings.Contains(claim, "no mx records") || strings.Contains(claim, "mx records do not exist") {
+						t.Fatalf("unsupported confirmed MX-absence claim in finding %s: %+v", f.ID, f)
+					}
+				}
+			})
+		}
+	}
+}
+
+// DMARC presence remains valid and reportable even when MX lookup failed.
+func TestRunDMARCPresentWithMXUnknownStillReportsRecord(t *testing.T) {
+	mxFailures := map[string]error{
+		"servfail":  servfailErr(),
+		"timeout":   timeoutErr(),
+		"transport": errors.New("dial udp 8.8.8.8:53: connection refused"),
+	}
+
+	for name, mxErr := range mxFailures {
+		t.Run(name, func(t *testing.T) {
+			stub := &stubResolver{
+				txt: map[string][]string{
+					"example.com":        {"v=spf1 -all"},
+					"_dmarc.example.com": {"v=DMARC1; p=reject"},
+				},
+				txtErr:    map[string]error{},
+				mxErr:     mxErr,
+				mxPresent: false,
+			}
+			res := runStub(t, stub)
+			if !strings.Contains(warningsJoin(res), "MX lookup failed") {
+				t.Fatalf("want MX lookup warning preserved, got %q", res.Warnings)
+			}
+			if !hasFinding(res, "dns-dmarc-record") {
+				t.Fatalf("DMARC presence must still be reported when MX is unknown: %+v", res.Findings)
+			}
+			if hasFinding(res, "dns-dmarc-missing") || hasFinding(res, "dns-dmarc-absent") {
+				t.Fatalf("DMARC present must not emit absence findings: %+v", res.Findings)
+			}
+			f := findingByID(res, "dns-dmarc-record")
+			if f == nil || f.Title != "DMARC record for example.com" ||
+				f.Severity != models.SeverityInfo ||
+				f.Evidence.Location != "DNS TXT (DMARC)" ||
+				f.Evidence.Observed != "v=DMARC1; p=reject" {
+				t.Fatalf("DMARC record contract changed: %+v", f)
+			}
+		})
 	}
 }
 

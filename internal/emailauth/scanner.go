@@ -9,6 +9,7 @@ package emailauth
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -27,11 +28,18 @@ type Scanner struct {
 	client *anpuhttp.Client
 	// lookupTXT is overridable in tests.
 	lookupTXT func(ctx context.Context, name string) ([]string, error)
+	// fetchSTS is overridable in tests so unit tests never make real
+	// network requests for mta-sts.<host>.
+	fetchSTS func(ctx context.Context, rawURL string) (*anpuhttp.Response, error)
 }
 
 // New builds a Scanner.
 func New(client *anpuhttp.Client) *Scanner {
-	return &Scanner{client: client, lookupTXT: liveTXT}
+	s := &Scanner{client: client, lookupTXT: liveTXT}
+	if client != nil {
+		s.fetchSTS = client.Get
+	}
+	return s
 }
 
 // Name implements scanner.Scanner.
@@ -99,18 +107,34 @@ func (s *Scanner) Run(ctx context.Context, sc *scanner.ScanContext) (scanner.Sta
 	}
 
 	foundDKIM := false
+	var dkimErrs []string
 	for _, sel := range dkimSelectors {
 		recs, serr := s.lookupTXT(ctx, sel+"._domainkey."+host)
-		if serr == nil && hasPrefixRecord(recs, "v=DKIM1") {
+		if serr != nil {
+			// NXDOMAIN/NODATA confirms this selector has no record;
+			// anything else (SERVFAIL, timeout, transport) leaves
+			// the selector state unknown.
+			if isDNSNotFound(serr) {
+				continue
+			}
+			dkimErrs = append(dkimErrs, fmt.Sprintf("%s: %s", sel, shortErr(serr)))
+			continue
+		}
+		if hasPrefixRecord(recs, "v=DKIM1") {
 			foundDKIM = true
 			break
 		}
 	}
 	if !foundDKIM {
-		findings = append(findings, mkFinding(sc.Target.Raw, "emailauth-dkim-unconfirmed",
-			"No DKIM key found under common selectors",
-			"No DKIM TXT record answered for the probed selectors (default, selector1, google). If the domain sends mail, publish the provider's DKIM key; if it never sends mail, this is expected — keep SPF -all and DMARC p=reject.",
-			models.SeverityInfo, "DNS TXT DKIM probe (3 selectors)"))
+		if len(dkimErrs) > 0 {
+			warnings = append(warnings, fmt.Sprintf("emailauth: DKIM lookup failed for %d of %d selectors (%s); DKIM state not confirmed",
+				len(dkimErrs), len(dkimSelectors), strings.Join(dkimErrs, "; ")))
+		} else {
+			findings = append(findings, mkFinding(sc.Target.Raw, "emailauth-dkim-unconfirmed",
+				"No DKIM key found under common selectors",
+				"No DKIM TXT record answered for the probed selectors (default, selector1, google). If the domain sends mail, publish the provider's DKIM key; if it never sends mail, this is expected — keep SPF -all and DMARC p=reject.",
+				models.SeverityInfo, "DNS TXT DKIM probe (3 selectors)"))
+		}
 	}
 
 	if bimi, berr := s.lookupTXT(ctx, "default._bimi."+host); berr == nil && len(bimi) > 0 {
@@ -130,13 +154,22 @@ func (s *Scanner) Run(ctx context.Context, sc *scanner.ScanContext) (scanner.Sta
 	stsURL := "https://mta-sts." + host + "/.well-known/mta-sts.txt"
 	cctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	if resp, rerr := s.client.Get(cctx, stsURL); rerr == nil && resp != nil && resp.StatusCode == 200 && strings.Contains(strings.ToLower(string(resp.Body)), "mode:") {
-		findings = append(findings, mkFinding(sc.Target.Raw, "emailauth-mtasts-present",
-			"MTA-STS policy published",
-			"MTA-STS enforces TLS for inbound mail delivery. Keep the policy mode at enforce and the MX list in sync with DNS.",
-			models.SeverityInfo, "HTTPS MTA-STS fetch"))
+	if s.fetchSTS != nil {
+		if resp, rerr := s.fetchSTS(cctx, stsURL); rerr == nil && resp != nil && resp.StatusCode == 200 && strings.Contains(strings.ToLower(string(resp.Body)), "mode:") {
+			findings = append(findings, mkFinding(sc.Target.Raw, "emailauth-mtasts-present",
+				"MTA-STS policy published",
+				"MTA-STS enforces TLS for inbound mail delivery. Keep the policy mode at enforce and the MX list in sync with DNS.",
+				models.SeverityInfo, "HTTPS MTA-STS fetch"))
+		}
 	}
 	return scanner.StageResult{Findings: findings, Warnings: warnings}, nil
+}
+
+// isDNSNotFound reports whether err is a NXDOMAIN/NODATA answer from the
+// resolver (a definitive absence) rather than an unknown lookup state.
+func isDNSNotFound(err error) bool {
+	var de *net.DNSError
+	return errors.As(err, &de) && de.IsNotFound
 }
 
 // hasPrefixRecord reports whether any TXT record starts with prefix

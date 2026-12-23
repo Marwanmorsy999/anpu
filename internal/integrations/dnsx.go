@@ -13,7 +13,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"net"
 	"strings"
 	"time"
 
@@ -59,17 +58,28 @@ func (d *DNSxScanner) Run(ctx context.Context, sc *scanner.ScanContext) (scanner
 	if domain == "" {
 		return scanner.StageResult{}, nil
 	}
+	var failNote string
 	if d.availableExternal(ctx) {
 		args := []string{"-d", domain, "-silent", "-json", "-a", "-resp-only"}
-		stdout, _, err := runCapture(ctx, d.Timeout, d.resolvedPath(), args...)
+		stdout, stderr, err := runCapture(ctx, d.Timeout, d.resolvedPath(), args...)
+		failNote = runFailureNote("dnsx", err, stderr)
 		if err == nil || len(bytes.TrimSpace(stdout)) > 0 {
 			if subs := parseDNSxOutput(stdout, domain); len(subs) > 0 {
-				return scanner.StageResult{Subdomains: subs}, nil
+				res := scanner.StageResult{Subdomains: subs}
+				if failNote != "" {
+					res.Warnings = append(res.Warnings, failNote)
+				}
+				return res, nil
 			}
 		}
 	}
-	// Embedded fallback: resolve apex and a few common records, return as subdomains for takeover
-	return d.runEmbedded(ctx, domain)
+	// Embedded fallback: resolve apex and a few common records, return as subdomains for takeover.
+	// A failed external run still leaves its note on the stage.
+	res, rerr := d.runEmbedded(ctx, domain)
+	if failNote != "" {
+		res.Warnings = append([]string{failNote}, res.Warnings...)
+	}
+	return res, rerr
 }
 
 func parseDNSxOutput(data []byte, domain string) []string {
@@ -130,13 +140,13 @@ func (d *DNSxScanner) runEmbedded(ctx context.Context, domain string) (scanner.S
 	// Apex
 	add(domain)
 	// NS hosts
-	if nss, err := net.DefaultResolver.LookupNS(ctx, domain); err == nil {
+	if nss, err := wrapperResolver.LookupNS(ctx, domain); err == nil {
 		for _, ns := range nss {
 			add(ns.Host)
 		}
 	}
 	// MX hosts
-	if mxs, err := net.DefaultResolver.LookupMX(ctx, domain); err == nil {
+	if mxs, err := wrapperResolver.LookupMX(ctx, domain); err == nil {
 		for _, mx := range mxs {
 			add(mx.Host)
 		}

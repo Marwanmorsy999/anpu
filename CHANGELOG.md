@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — engine quality series (Phases 0–6)
+## 0.6.0 — engine quality + reliability (2026-12)
 
 - **Phase 0 safety net**: hermetic unit tests + fixtures (soft-404 shells, WAF block, Burp/ZAP/HAR/Nuclei samples) for DedupKey, scoring, diff/drift, import parsers, RiskGrade/CSV/MD, soft404 Jaccard, and wrapper host/parser helpers — `go test ./...` is no longer vacuous.
 - **Phases 1–2 finding credibility + FP hardening**: corroboration contract (High needs baseline + control + second signal; single-technique capped + needs-review); XSS baseline/control/context, cmdi baseline-subtract + echo-guard (never Critical), smuggling/timing caps, Nuclei/ZAP evidence-unavailable caps, dedup `disputed-sources` path; shared `fpmatch` package, fixed soft404 core, root-shell + WAF vetoes across exposure engines, expanded CDN matching, archiveurls/originip dead-logic fixes.
@@ -8,6 +8,11 @@
 - **Phase 4 wrapper honesty**: `anpu tools` reports all 84 tools with real states/prereqs/costs/hints; public-suffix host handling; ANSI-tolerant parsers with loud JSON-drift warnings; fail-open yield/API gates; `ANPU_TOOL_BUDGET_SEC` cumulative cap.
 - **Phase 5 operator UX**: `scan --csv/--md`, `query --dir`, `history --target/--json`, `show --severity/--limit/--long` + phase timings, shared target normalization, documented diff/drift/watch identity models, dead terminal banner removed, worst-first HTML.
 - **Phase 6 decomposition**: `scan.go` 1818 → ~740 lines (`runtime.go`, `client.go`, `reports.go`, `pipeline_stages.go`, `modules.go`, `targets.go`); checkpoints versioned (legacy/future files restart fresh with a warning). Pre/post binaries verified byte-identical findings on advanced + ultra fixture scans.
+- **Confirmed-tier detection (since v0.5.11)**: reflected-XSS baseline/control/second-signal corroboration with an element/event/context classifier; open-redirect two-family corroboration; SSTI math-differential stage; CRLF header-injection stage; backup archive magic-proof confirmation; exposed-config corroborated secret patterns; placeholder value-awareness; shared corroboration primitives extracted to `internal/evidence`.
+- **Reliability and failure surfacing (PR #158)**: external-tool failures (nonzero exit, signal, timeout, start failure) attach a stage warning with the failure kind plus a bounded stderr tail, including when usable stdout was still parsed; stage error paths keep partial findings and warnings but are never checkpointed as completed; DNSIntel distinguishes genuine NXDOMAIN/NODATA from unknown lookup failures (SERVFAIL/timeout/transport) and warns instead of emitting false missing-SPF/DMARC findings; ghost-sharded Active checkpoints mark the stage incomplete with the failed shard's endpoints and `--resume` retries only those shards while keeping successful shard results.
+- **Budgets and intel**: hard per-stage `--budget` deadlines, metadata dial bound, bounded retries and session cache for historical external sources, complete third-party intel egress inventory in `docs/scanners.md`.
+- **Testing, harness and CI**: head-to-head detection harness and numbers, import-parser fuzz targets, fixture-level budget parity for all 41 budgeted stages, adversarial fabrication-farm tests, GHCR baseline proposal and drift watchdog, release-train deduplication, action-pin check.
+- **Toolchain and docs**: Go 1.27.5 (`toolchain go1.27.5`) for govulncheck stdlib advisories; Dockerfile base digest, README badge and install/development/release docs aligned; trust page refreshed from the 2026-12-21 Scorecard run and a fresh govulncheck reconciliation.
 
 ## 0.5.11
 

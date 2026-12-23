@@ -13,7 +13,9 @@ package integrations
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -193,12 +195,127 @@ func ToolVersion(ctx context.Context, binary string) string {
 // metadata) embedded in a version banner.
 var semverRe = regexp.MustCompile(`\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?`)
 
+// wrapperDNS is the DNS lookup surface used by wrapper embedded
+// fallbacks (dnsx/subfinder) and mined-host verification. Production
+// uses the system resolver; tests replace it with a stub so wrapper
+// tests never issue real DNS queries (same seam pattern as
+// internal/dnsintel).
+type wrapperDNS interface {
+	LookupIP(ctx context.Context, network, host string) ([]net.IP, error)
+	LookupIPAddr(ctx context.Context, host string) ([]net.IPAddr, error)
+	LookupNS(ctx context.Context, name string) ([]*net.NS, error)
+	LookupMX(ctx context.Context, name string) ([]*net.MX, error)
+}
+
+var wrapperResolver wrapperDNS = net.DefaultResolver
+
+// errToolTimeout marks a runCapture expiry of the tool's own timeout
+// so callers can word the warning as a tool timeout instead of a bare
+// signal-kill. errScanTimeLimit marks expiry of the caller's deadline
+// (the overall scan time limit/budget) so the warning never falsely
+// claims the tool reached its own timeout. Both wrap the underlying
+// run error, so errors.As still finds *exec.ExitError through them.
+var (
+	errToolTimeout   = errors.New("timed out")
+	errScanTimeLimit = errors.New("scan time limit expired")
+)
+
+// classifyRunDeadline reports which deadline stopped a run context
+// created with context.WithTimeoutCause(ctx, timeout, errToolTimeout).
+// The cause records the deadline that fired first, so a later parent
+// expiry cannot reclassify a tool that already reached its own timeout.
+func classifyRunDeadline(runCtx context.Context) (toolTimeout, scanLimit bool) {
+	if errors.Is(context.Cause(runCtx), errToolTimeout) {
+		return true, false
+	}
+	if runCtx.Err() == context.DeadlineExceeded {
+		return false, true
+	}
+	return false, false
+}
+
+// maxStderrTailRunes bounds the stderr tail carried into warning text.
+// 500 runes matches the long-standing capture bound in this package
+// (runCapture, nuclei, ZAP) so reports stay bounded no matter how
+// chatty a failing tool is.
+const maxStderrTailRunes = 500
+
+// stderrTail bounds captured stderr for warning text: valid UTF-8,
+// whitespace collapsed, and the LAST maxRunes runes kept — the tail
+// carries the failure line while the head is usually banner noise.
+// Sanitizing first matters because Go toolchains can emit raw
+// non-UTF-8 bytes (e.g. gotator on Windows).
+func stderrTail(s string, maxRunes int) string {
+	s = strings.ToValidUTF8(strings.TrimSpace(s), "�")
+	s = strings.Join(strings.Fields(s), " ")
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return "…" + string(r[len(r)-maxRunes:])
+}
+
+// exitKind renders how a tool process ended: its numeric exit code
+// when the OS reports one (the honest, greppable form), else the
+// signal text ("signal: killed"). "" for non-exit errors (start
+// failures), which callers word separately.
+func exitKind(err error) string {
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) {
+		return ""
+	}
+	if code := ee.ExitCode(); code >= 0 {
+		return fmt.Sprintf("exit code %d", code)
+	}
+	return ee.Error()
+}
+
+// toolFailureNote renders one bounded warning line for a failed tool
+// run — nonzero exit, signal kill, start failure, or timeout — or ""
+// when the run succeeded (callers then add no warning noise). The
+// note always names the failure kind plus the stderr tail when the
+// tool produced any.
+func toolFailureNote(name string, err error, stderr string, timedOut bool) string {
+	if err == nil && !timedOut {
+		return ""
+	}
+	tail := stderrTail(stderr, maxStderrTailRunes)
+	var head string
+	switch {
+	case errors.Is(err, errScanTimeLimit):
+		head = name + ": scan time limit expired"
+		if kind := exitKind(err); kind != "" {
+			head += " (" + kind + ")"
+		}
+	case timedOut:
+		head = name + " timed out"
+		if kind := exitKind(err); kind != "" {
+			head += " (" + kind + ")"
+		}
+	case err != nil && exitKind(err) != "":
+		head = fmt.Sprintf("%s failed (%s)", name, exitKind(err))
+	case err != nil:
+		head = fmt.Sprintf("%s failed to start: %v", name, err)
+	default:
+		head = name + " timed out"
+	}
+	if tail != "" {
+		head += ": " + tail
+	}
+	return head
+}
+
+// runFailureNote is toolFailureNote for runCapture callers: the
+// timeout kind rides on errToolTimeout in the returned error.
+func runFailureNote(name string, err error, stderr string) string {
+	return toolFailureNote(name, err, stderr, errors.Is(err, errToolTimeout))
+}
+
 // runCapture executes the tool and returns its stdout. Stderr is captured
-// for diagnostics; over-long output is trimmed to 500 runes. Stderr is
-// sanitized to valid UTF-8 first — Go toolchains can emit raw non-UTF-8
-// bytes (e.g. gotator on Windows) that would otherwise pollute notes.
+// for diagnostics as a bounded tail (see stderrTail); expiry is marked
+// with errToolTimeout so callers can surface it via runFailureNote.
 func runCapture(ctx context.Context, timeout time.Duration, path string, args ...string) (stdout []byte, stderr string, err error) {
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	runCtx, cancel := context.WithTimeoutCause(ctx, timeout, errToolTimeout)
 	defer cancel()
 
 	cmd := exec.CommandContext(runCtx, path, args...) // #nosec G204 -- ANPU orchestrates operator-installed security tools by resolved path with bounded read-only flags.
@@ -206,11 +323,16 @@ func runCapture(ctx context.Context, timeout time.Duration, path string, args ..
 	cmd.Stdout = &out
 	cmd.Stderr = &serr
 	err = cmd.Run()
-	stderr = strings.ToValidUTF8(strings.TrimSpace(serr.String()), "�")
-	if stderr != "" {
-		stderr = strings.Join(strings.Fields(stderr), " ")
-		stderr = truncateRunes(stderr, 500)
+	if err != nil {
+		toolTimeout, scanLimit := classifyRunDeadline(runCtx)
+		switch {
+		case toolTimeout:
+			err = fmt.Errorf("%w after %s: %w", errToolTimeout, timeout, err)
+		case scanLimit:
+			err = fmt.Errorf("%w: %w", errScanTimeLimit, err)
+		}
 	}
+	stderr = stderrTail(serr.String(), maxStderrTailRunes)
 	return out.Bytes(), stderr, err
 }
 

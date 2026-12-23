@@ -26,6 +26,16 @@ type StageResult struct {
 	Subdomains   []string // live hostnames to expose to later stages
 	Warnings     []string
 	Skipped      string
+	// Incomplete marks a stage whose results are partial: some units
+	// of work failed (ghost-sharded active shards) while other units
+	// succeeded. The partial findings/warnings stay usable, but the
+	// stage must not be treated as fully completed by checkpoint and
+	// resume: the failed shards retry on --resume.
+	Incomplete bool `json:"incomplete,omitempty"`
+	// PendingShards lists the endpoint URL groups whose shard failed,
+	// so resume can retry exactly those shards and keep the partial
+	// results already earned by the successful shards.
+	PendingShards [][]string `json:"pending_shards,omitempty"`
 }
 
 // Vault is a thread-safe key-value store for extracted tokens/secrets.

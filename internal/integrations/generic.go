@@ -140,6 +140,11 @@ type GenericScanner struct {
 	// lastDur is the most recent execute() wall time, consumed by
 	// normalize() for the verbose yield-vs-time receipt.
 	lastDur time.Duration
+	// lastFailNote is the most recent execute() failure note (nonzero
+	// exit / timeout / start failure with output still captured),
+	// consumed by normalize() as a stage warning. Reset at every
+	// execute() entry so prerequisite skips never replay a stale note.
+	lastFailNote string
 }
 
 // NewGeneric builds a scanner for spec.
@@ -338,6 +343,7 @@ func (g *GenericScanner) runPerTech(ctx context.Context, sc *scanner.ScanContext
 // execute resolves templates, checks prerequisites, runs the binary,
 // and returns raw stdout. A non-empty skipped string means warn-and-skip.
 func (g *GenericScanner) execute(ctx context.Context, sc *scanner.ScanContext, bin string, args []string, extra map[string]string) (out []byte, repro, skipped string) {
+	g.lastFailNote = ""
 	spec := g.Spec
 	repl := map[string]string{
 		"{target}": sc.Target.Raw,
@@ -457,7 +463,7 @@ func (g *GenericScanner) execute(ctx context.Context, sc *scanner.ScanContext, b
 	if ok, reason := ToolBudgetAllow(timeout); !ok {
 		return nil, "", fmt.Sprintf("%s skipped: %s", spec.Name, reason)
 	}
-	runCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+	runCtx, cancel := context.WithTimeoutCause(ctx, time.Duration(timeout)*time.Second, errToolTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, bin, expanded...) // #nosec G204 -- ANPU orchestrates operator-installed security tools by resolved path with bounded read-only flags.
 	switch spec.Stdin {
@@ -472,25 +478,51 @@ func (g *GenericScanner) execute(ctx context.Context, sc *scanner.ScanContext, b
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	t0 := time.Now()
-	runErr := cmd.Run() // exit codes are informational; output is what matters
+	runErr := cmd.Run()
 	g.lastDur = time.Since(t0)
 	ToolBudgetAdd(g.lastDur)
 	out = stdout.Bytes()
 	if len(out) > maxToolOutput {
 		out = out[:maxToolOutput]
 	}
+	// Failure surfacing (exit-code/stderr visibility): a nonzero exit,
+	// signal kill, start failure, or timeout is recorded as a bounded
+	// note — exit kind + stderr tail — instead of vanishing when the
+	// tool happened to print output first. normalize() attaches it as
+	// a stage warning; the empty-output branch below folds it into
+	// the skip reason. Exit 0 leaves the note empty (no noise).
+	timedOut, scanLimit := false, false
+	if runErr != nil {
+		timedOut, scanLimit = classifyRunDeadline(runCtx)
+	}
+	noteErr := runErr
+	if scanLimit {
+		noteErr = fmt.Errorf("%w: %w", errScanTimeLimit, runErr)
+	}
+	g.lastFailNote = toolFailureNote(spec.Name, noteErr, stderr.String(), timedOut)
 	if len(bytes.TrimSpace(out)) == 0 {
-		detail := strings.TrimSpace(stderr.String())
-		if detail == "" && runErr != nil {
-			detail = runErr.Error()
+		if scanLimit {
+			msg := fmt.Sprintf("%s: scan time limit expired with no output", spec.Name)
+			if tail := stderrTail(stderr.String(), maxStderrTailRunes); tail != "" {
+				msg += ": " + tail
+			}
+			return nil, repro, msg
 		}
-		if runCtx.Err() == context.DeadlineExceeded {
-			return nil, repro, fmt.Sprintf("%s timed out after %ds with no output", spec.Name, timeout)
+		if timedOut {
+			msg := fmt.Sprintf("%s timed out after %ds with no output", spec.Name, timeout)
+			if tail := stderrTail(stderr.String(), maxStderrTailRunes); tail != "" {
+				msg += ": " + tail
+			}
+			return nil, repro, msg
 		}
+		if runErr != nil {
+			return nil, repro, g.lastFailNote
+		}
+		detail := stderrTail(stderr.String(), maxStderrTailRunes)
 		if detail == "" {
 			return nil, repro, fmt.Sprintf("%s: completed with no findings on this target", spec.Name)
 		}
-		return nil, repro, fmt.Sprintf("%s produced no output (%s)", spec.Name, trimMiddle(detail, 300))
+		return nil, repro, fmt.Sprintf("%s produced no output (%s)", spec.Name, detail)
 	}
 	return out, repro, ""
 }
@@ -503,6 +535,11 @@ func (g *GenericScanner) execute(ctx context.Context, sc *scanner.ScanContext, b
 func (g *GenericScanner) normalize(ctx context.Context, sc *scanner.ScanContext, out []byte, repro string, dur time.Duration) scanner.StageResult {
 	spec := g.Spec
 	var res scanner.StageResult
+	// A failed run that still produced output keeps its findings, but
+	// the failure (exit kind + stderr tail) must not vanish silently.
+	if g.lastFailNote != "" {
+		res.Warnings = append(res.Warnings, g.lastFailNote)
+	}
 	// Strip terminal escapes once for every downstream parser/miner:
 	// colorized piped output otherwise breaks text regexes silently.
 	out = stripANSI(out)
@@ -653,7 +690,7 @@ func verifyHosts(ctx context.Context, hosts []string) []string {
 			break
 		}
 		rctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		ips, err := net.DefaultResolver.LookupIPAddr(rctx, h)
+		ips, err := wrapperResolver.LookupIPAddr(rctx, h)
 		cancel()
 		if err == nil && len(ips) > 0 {
 			out = append(out, h)

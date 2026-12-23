@@ -630,6 +630,7 @@ func runScan(cmd *cobra.Command, rt *ScanRuntime, targetArg, profileStr string, 
 				ls := reporting.LiveStage{
 					Label:       p.StageName,
 					Done:        p.Done,
+					Incomplete:  p.Incomplete,
 					Skipped:     p.Skipped,
 					Reason:      p.Reason,
 					Err:         p.Err,

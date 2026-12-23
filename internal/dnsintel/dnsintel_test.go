@@ -3,6 +3,7 @@ package dnsintel
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"strings"
 	"testing"
@@ -15,10 +16,13 @@ import (
 // entries simulate NXDOMAIN vs SERVFAIL vs timeout per name, which is
 // exactly the error-vs-absence axis under test.
 type stubResolver struct {
-	txt       map[string][]string
-	txtErr    map[string]error
-	mxErr     error
-	mxPresent bool
+	txt        map[string][]string
+	txtErr     map[string]error
+	mxErr      error
+	mxPresent  bool
+	nsPresent  bool
+	nsIPErr    bool
+	ipOverride map[string]error
 }
 
 func nxdomainErr() error {
@@ -33,7 +37,13 @@ func timeoutErr() error {
 	return &net.DNSError{Err: "i/o timeout", Name: "example.com", IsTimeout: true}
 }
 
-func (s *stubResolver) LookupIP(_ context.Context, _, _ string) ([]net.IP, error) {
+func (s *stubResolver) LookupIP(_ context.Context, _, host string) ([]net.IP, error) {
+	if err, ok := s.ipOverride[host]; ok {
+		return nil, err
+	}
+	if s.nsIPErr && strings.Contains(host, "ns1.") {
+		return nil, servfailErr()
+	}
 	return []net.IP{net.ParseIP("93.184.216.34")}, nil
 }
 
@@ -56,6 +66,9 @@ func (s *stubResolver) LookupMX(_ context.Context, _ string) ([]*net.MX, error) 
 }
 
 func (s *stubResolver) LookupNS(_ context.Context, _ string) ([]*net.NS, error) {
+	if s.nsPresent {
+		return []*net.NS{{Host: "ns1.example.com."}}, nil
+	}
 	return nil, nxdomainErr()
 }
 
@@ -84,7 +97,11 @@ func TestClassifyLookup(t *testing.T) {
 		{"servfail is unknown", servfailErr(), 0, verdictUnknown},
 		{"timeout is unknown", timeoutErr(), 0, verdictUnknown},
 		{"wrapped deadline is unknown", context.DeadlineExceeded, 0, verdictUnknown},
+		{"wrapped deadline is unknown", fmt.Errorf("lookup: %w", context.DeadlineExceeded), 0, verdictUnknown},
+		{"canceled context is unknown", context.Canceled, 0, verdictUnknown},
+		{"wrapped canceled is unknown", fmt.Errorf("lookup: %w", context.Canceled), 0, verdictUnknown},
 		{"transport error is unknown", errors.New("dial udp 8.8.8.8:53: connection refused"), 0, verdictUnknown},
+		{"nxdomain with records still absent", nxdomainErr(), 0, verdictAbsent},
 		{"other dns error is unknown", &net.DNSError{Err: "server misbehaving", Name: "example.com"}, 0, verdictUnknown},
 	}
 	for _, tc := range cases {
@@ -196,8 +213,10 @@ func TestRunSPFErrorVsAbsence(t *testing.T) {
 	})
 
 	for name, lookupErr := range map[string]error{
-		"servfail": servfailErr(),
-		"timeout":  timeoutErr(),
+		"servfail":  servfailErr(),
+		"timeout":   timeoutErr(),
+		"transport": errors.New("dial udp 8.8.8.8:53: connection refused"),
+		"canceled":  fmt.Errorf("lookup example.com: %w", context.Canceled),
 	} {
 		t.Run(name+" suppresses finding and warns", func(t *testing.T) {
 			stub := base()
@@ -211,6 +230,122 @@ func TestRunSPFErrorVsAbsence(t *testing.T) {
 			}
 		})
 	}
+}
+
+// NS host present but its A lookup fails: the AXFR probe skips that NS
+// cleanly (no panic, no fabricated finding) and SPF/DMARC still work.
+func TestRunNSResolveFailureSkipsAXFR(t *testing.T) {
+	stub := &stubResolver{
+		txt: map[string][]string{
+			"example.com":        {"v=spf1 -all"},
+			"_dmarc.example.com": {"v=DMARC1; p=reject"},
+		},
+		txtErr:    map[string]error{},
+		mxPresent: true,
+		nsPresent: true,
+		nsIPErr:   true,
+	}
+	res := runStub(t, stub)
+	if !hasFinding(res, "dns-ns-records") {
+		t.Fatalf("NS finding missing: %+v", res.Findings)
+	}
+	for _, f := range res.Findings {
+		if strings.HasPrefix(f.ID, "dns-axfr-") {
+			t.Fatalf("AXFR finding fabricated when NS resolution failed: %+v", f)
+		}
+	}
+}
+
+// Successful empty TXT response (err nil, zero records): like NODATA,
+// it is genuine absence — the missing-record findings still fire.
+func TestRunEmptySuccessIsAbsence(t *testing.T) {
+	stub := &stubResolver{
+		txt:       map[string][]string{},
+		txtErr:    map[string]error{},
+		mxPresent: true,
+	}
+	res := runStub(t, stub)
+	if !hasFinding(res, "dns-spf-missing") {
+		t.Fatalf("empty TXT success (no SPF) must fire dns-spf-missing: %+v", res.Findings)
+	}
+	if !hasFinding(res, "dns-dmarc-missing") {
+		t.Fatalf("empty TXT success (no DMARC) must fire dns-dmarc-missing: %+v", res.Findings)
+	}
+	if w := warningsJoin(res); strings.Contains(w, "unknown") {
+		t.Fatalf("empty success is absence, not unknown: %q", res.Warnings)
+	}
+}
+
+// MX lookup failures: unknown (SERVFAIL/timeout/transport) warns and
+// never silently presents as "no mail infrastructure"; a genuine
+// NXDOMAIN/NODATA answer stays silent as before.
+func TestRunMXLookupFailureClassification(t *testing.T) {
+	presentTXT := map[string][]string{
+		"example.com":        {"v=spf1 -all"},
+		"_dmarc.example.com": {"v=DMARC1; p=reject"},
+	}
+
+	t.Run("servfail warns and suppresses absence findings", func(t *testing.T) {
+		stub := &stubResolver{
+			txt:       presentTXT,
+			txtErr:    map[string]error{},
+			mxErr:     servfailErr(),
+			mxPresent: false,
+		}
+		res := runStub(t, stub)
+		if !strings.Contains(warningsJoin(res), "MX lookup failed") {
+			t.Fatalf("want MX lookup failure warning, got %q", res.Warnings)
+		}
+		if hasFinding(res, "dns-spf-missing") || hasFinding(res, "dns-dmarc-missing") || hasFinding(res, "dns-dmarc-absent") {
+			t.Fatalf("MX unknown must not produce absence findings: %+v", res.Findings)
+		}
+	})
+
+	t.Run("timeout warns", func(t *testing.T) {
+		stub := &stubResolver{
+			txt:       presentTXT,
+			txtErr:    map[string]error{},
+			mxErr:     timeoutErr(),
+			mxPresent: false,
+		}
+		res := runStub(t, stub)
+		if !strings.Contains(warningsJoin(res), "MX lookup failed") {
+			t.Fatalf("want MX lookup failure warning, got %q", res.Warnings)
+		}
+	})
+
+	t.Run("nxdomain is quiet and keeps absence contract", func(t *testing.T) {
+		stub := &stubResolver{
+			txt: map[string][]string{
+				"example.com":        {"v=spf1 -all"},
+				"_dmarc.example.com": {}, // answered empty → absence
+			},
+			txtErr:    map[string]error{},
+			mxPresent: false,
+		}
+		res := runStub(t, stub)
+		if strings.Contains(warningsJoin(res), "MX lookup failed") {
+			t.Fatalf("NXDOMAIN MX must not warn as unknown: %q", res.Warnings)
+		}
+		if !hasFinding(res, "dns-dmarc-absent") {
+			t.Fatalf("DMARC absent finding must fire with genuine MX NXDOMAIN: %+v", res.Findings)
+		}
+	})
+
+	t.Run("SPF unknown still warns with IP-only gate (no MX)", func(t *testing.T) {
+		stub := &stubResolver{
+			txt:       map[string][]string{"_dmarc.example.com": {"v=DMARC1; p=reject"}},
+			txtErr:    map[string]error{"example.com": servfailErr()},
+			mxPresent: false,
+		}
+		res := runStub(t, stub)
+		if hasFinding(res, "dns-spf-missing") {
+			t.Fatalf("SPF missing fired on unknown TXT lookup: %+v", res.Findings)
+		}
+		if !strings.Contains(warningsJoin(res), "SPF unknown") {
+			t.Fatalf("want SPF unknown warning, got %q", res.Warnings)
+		}
+	})
 }
 
 // Answered records with no SPF (other TXT present) remain genuine

@@ -15,6 +15,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -193,6 +194,20 @@ func ToolVersion(ctx context.Context, binary string) string {
 // semverRe matches a semantic version (with optional pre-release/build
 // metadata) embedded in a version banner.
 var semverRe = regexp.MustCompile(`\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?`)
+
+// wrapperDNS is the DNS lookup surface used by wrapper embedded
+// fallbacks (dnsx/subfinder) and mined-host verification. Production
+// uses the system resolver; tests replace it with a stub so wrapper
+// tests never issue real DNS queries (same seam pattern as
+// internal/dnsintel).
+type wrapperDNS interface {
+	LookupIP(ctx context.Context, network, host string) ([]net.IP, error)
+	LookupIPAddr(ctx context.Context, host string) ([]net.IPAddr, error)
+	LookupNS(ctx context.Context, name string) ([]*net.NS, error)
+	LookupMX(ctx context.Context, name string) ([]*net.MX, error)
+}
+
+var wrapperResolver wrapperDNS = net.DefaultResolver
 
 // errToolTimeout marks a runCapture expiry (its own deadline or the
 // caller's) so callers can word the warning as a timeout instead of a

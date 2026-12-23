@@ -676,7 +676,7 @@ func verifyHosts(ctx context.Context, hosts []string) []string {
 			break
 		}
 		rctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		ips, err := net.DefaultResolver.LookupIPAddr(rctx, h)
+		ips, err := wrapperResolver.LookupIPAddr(rctx, h)
 		cancel()
 		if err == nil && len(ips) > 0 {
 			out = append(out, h)

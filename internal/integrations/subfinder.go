@@ -11,7 +11,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"net"
 	"strings"
 	"time"
 
@@ -93,7 +92,7 @@ func (s *SubfinderScanner) runEmbedded(ctx context.Context, domain string) (scan
 		}
 		seen[host] = true
 		cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		addrs, err := net.DefaultResolver.LookupIP(cctx, "ip", host)
+		addrs, err := wrapperResolver.LookupIP(cctx, "ip", host)
 		cancel()
 		if err != nil || len(addrs) == 0 {
 			continue

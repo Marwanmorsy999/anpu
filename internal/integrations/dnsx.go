@@ -13,7 +13,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"net"
 	"strings"
 	"time"
 
@@ -141,13 +140,13 @@ func (d *DNSxScanner) runEmbedded(ctx context.Context, domain string) (scanner.S
 	// Apex
 	add(domain)
 	// NS hosts
-	if nss, err := net.DefaultResolver.LookupNS(ctx, domain); err == nil {
+	if nss, err := wrapperResolver.LookupNS(ctx, domain); err == nil {
 		for _, ns := range nss {
 			add(ns.Host)
 		}
 	}
 	// MX hosts
-	if mxs, err := net.DefaultResolver.LookupMX(ctx, domain); err == nil {
+	if mxs, err := wrapperResolver.LookupMX(ctx, domain); err == nil {
 		for _, mx := range mxs {
 			add(mx.Host)
 		}

@@ -26,6 +26,9 @@ func TestToolModeHelper(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "fatal: boom-marker-tail")
 		fmt.Println("https://example.com/found")
 		os.Exit(3)
+	case "failer-noout":
+		fmt.Fprintln(os.Stderr, "fatal: no-output-tail")
+		os.Exit(2)
 	case "succeed":
 		fmt.Fprintln(os.Stderr, "chatty stderr warning")
 		fmt.Println("https://example.com/found")
@@ -34,6 +37,69 @@ func TestToolModeHelper(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "fatal: slow-boom-tail")
 		fmt.Println("https://example.com/found")
 		time.Sleep(30 * time.Second)
+		os.Exit(0)
+	case "sleeper-noout":
+		fmt.Fprintln(os.Stderr, "fatal: slow-noout-tail")
+		time.Sleep(30 * time.Second)
+		os.Exit(0)
+	case "noout-stderr":
+		fmt.Fprintln(os.Stderr, "warning: chatty-no-output")
+		os.Exit(0)
+	case "dnsx-out":
+		fmt.Fprintln(os.Stderr, "fatal: dnsx-tail")
+		fmt.Println(`{"host":"api.example.com","a":["93.184.216.34"]}`)
+		os.Exit(3)
+	case "dnsx-ok":
+		fmt.Fprintln(os.Stderr, "chatty dnsx banner")
+		fmt.Println(`{"host":"api.example.com","a":["93.184.216.34"]}`)
+		os.Exit(0)
+	case "httpx-out":
+		fmt.Fprintln(os.Stderr, "fatal: httpx-tail")
+		fmt.Println(`{"url":"https://example.com","status_code":200,"tech":["nginx"]}`)
+		os.Exit(3)
+	case "httpx-ok":
+		fmt.Fprintln(os.Stderr, "chatty httpx banner")
+		fmt.Println(`{"url":"https://example.com","status_code":200,"tech":["nginx"]}`)
+		os.Exit(0)
+	case "subfinder-out":
+		fmt.Fprintln(os.Stderr, "fatal: subfinder-tail")
+		fmt.Println("api.example.com")
+		os.Exit(3)
+	case "subfinder-ok":
+		fmt.Fprintln(os.Stderr, "chatty subfinder banner")
+		fmt.Println("api.example.com")
+		os.Exit(0)
+	case "naabu-out":
+		fmt.Fprintln(os.Stderr, "fatal: naabu-tail")
+		fmt.Println(`{"host":"example.com","ip":"93.184.216.34","port":22}`)
+		os.Exit(3)
+	case "naabu-ok":
+		fmt.Fprintln(os.Stderr, "chatty naabu banner")
+		fmt.Println(`{"host":"example.com","ip":"93.184.216.34","port":22}`)
+		os.Exit(0)
+	case "katana-out":
+		fmt.Fprintln(os.Stderr, "fatal: katana-tail")
+		fmt.Println(`{"request":{"method":"GET","endpoint":"https://example.com/found"}}`)
+		os.Exit(3)
+	case "katana-ok":
+		fmt.Fprintln(os.Stderr, "chatty katana banner")
+		fmt.Println(`{"request":{"method":"GET","endpoint":"https://example.com/found"}}`)
+		os.Exit(0)
+	case "dalfox-out":
+		fmt.Fprintln(os.Stderr, "fatal: dalfox-tail")
+		fmt.Println(`[{"type":"r","url":"https://example.com/?q=1","param":"q","poc":"<svg/onload=alert(1)>"}]`)
+		os.Exit(3)
+	case "dalfox-ok":
+		fmt.Fprintln(os.Stderr, "chatty dalfox banner")
+		fmt.Println(`[{"type":"r","url":"https://example.com/?q=1","param":"q","poc":"<svg/onload=alert(1)>"}]`)
+		os.Exit(0)
+	case "nuclei-out":
+		fmt.Fprintln(os.Stderr, "fatal: nuclei-tail")
+		fmt.Println(`{"template-id":"fake-tpl","info":{"name":"Fake template","severity":"low"},"matched-at":"https://example.com/found"}`)
+		os.Exit(3)
+	case "nuclei-ok":
+		fmt.Fprintln(os.Stderr, "chatty nuclei banner")
+		fmt.Println(`{"template-id":"fake-tpl","info":{"name":"Fake template","severity":"low"},"matched-at":"https://example.com/found"}`)
 		os.Exit(0)
 	}
 }
@@ -85,6 +151,64 @@ func TestGenericRunNonzeroExitSurfacesCodeAndTail(t *testing.T) {
 	}
 	if !hasEndpoint(res, "https://example.com/found") {
 		t.Fatalf("output mined before failure must be kept, endpoints: %+v", res.Endpoints)
+	}
+}
+
+// Timeout with NO output: the skip warning names the timeout and the
+// stderr tail, never pretending the run completed cleanly.
+func TestGenericRunTimeoutNoOutputSurfacesTail(t *testing.T) {
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ANPU_TEST_TOOLMODE", "sleeper-noout")
+	t.Setenv("ANPU_TOOL_BUDGET_SEC", "0")
+	g := &GenericScanner{
+		Spec: &ToolSpec{
+			Name:       "sleepernoout",
+			Binary:     "sleepernoout",
+			Args:       []string{"-test.run=TestToolModeHelper"},
+			TimeoutSec: 1,
+		},
+		BinaryPath: bin,
+	}
+	res, err := g.Run(context.Background(), toolRunContext())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	joined := strings.Join(res.Warnings, "\n")
+	if !strings.Contains(joined, "timed out after 1s with no output") || !strings.Contains(joined, "slow-noout-tail") {
+		t.Fatalf("warnings = %q, want timeout + stderr tail", res.Warnings)
+	}
+}
+
+// Exit 0 with no stdout but chatty stderr: the stage skips with the
+// "produced no output" detail (no fabricated finding, no error).
+func TestGenericRunExitZeroNoOutputWithStderr(t *testing.T) {
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ANPU_TEST_TOOLMODE", "noout-stderr")
+	t.Setenv("ANPU_TOOL_BUDGET_SEC", "0")
+	g := &GenericScanner{
+		Spec: &ToolSpec{
+			Name:   "nooutstderr",
+			Binary: "nooutstderr",
+			Args:   []string{"-test.run=TestToolModeHelper"},
+		},
+		BinaryPath: bin,
+	}
+	res, err := g.Run(context.Background(), toolRunContext())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	joined := strings.Join(res.Warnings, "\n")
+	if !strings.Contains(joined, "produced no output") || !strings.Contains(joined, "chatty-no-output") {
+		t.Fatalf("warnings = %q, want no-output detail with stderr", res.Warnings)
+	}
+	if len(res.Findings) != 0 || len(res.Endpoints) != 0 {
+		t.Fatalf("empty run must not fabricate results: %+v", res)
 	}
 }
 
@@ -184,6 +308,9 @@ func TestToolFailureNoteKinds(t *testing.T) {
 	if note := toolFailureNote("x", nil, "noise", false); note != "" {
 		t.Fatalf("success must produce no note, got %q", note)
 	}
+	if note := toolFailureNote("x", nil, "", true); note != "x timed out" {
+		t.Fatalf("timedOut without error = %q, want timeout wording", note)
+	}
 
 	bin, err := os.Executable()
 	if err != nil {
@@ -216,5 +343,87 @@ func TestToolFailureNoteKinds(t *testing.T) {
 	}
 	if n := len([]rune(tail)); n > 51 {
 		t.Fatalf("stderrTail length = %d runes, want <= 51 (50 + ellipsis)", n)
+	}
+
+	// Sanitization: invalid UTF-8 bytes are replaced and whitespace is
+	// collapsed before the tail bound is applied.
+	san := stderrTail("  a\n\tb   \xff\xfe tail  ", 100)
+	if strings.ContainsRune(san, '\xff') || strings.Contains(san, "\n") || strings.Contains(san, "\t") {
+		t.Fatalf("stderrTail must sanitize UTF-8 and collapse whitespace, got %q", san)
+	}
+	if !strings.HasPrefix(san, "a b") || !strings.HasSuffix(san, "tail") {
+		t.Fatalf("stderrTail sanitized = %q, want collapsed text ending in tail", san)
+	}
+}
+
+// Cancellation (not a timeout) must not be worded as a timeout: the
+// error is not wrapped with errToolTimeout and the note names the
+// failure kind instead.
+func TestRunCaptureCancellationNotWordingTimeout(t *testing.T) {
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ANPU_TEST_SLEEPER", "1")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, _, runErr := runCapture(ctx, 5*time.Second, bin, "-test.run=TestBudgetSleeperHelper")
+	if runErr == nil {
+		t.Fatal("want error from cancelled runCapture")
+	}
+	if errors.Is(runErr, errToolTimeout) {
+		t.Fatalf("cancelled run must not wrap errToolTimeout: %v", runErr)
+	}
+	note := runFailureNote("sleeper", runErr, "")
+	if strings.Contains(note, "timed out") {
+		t.Fatalf("cancelled run worded as timeout: %q", note)
+	}
+}
+
+// Start failure with no output still surfaces a warning naming the
+// start failure instead of vanishing as a silent skip.
+func TestGenericRunStartFailureSurfaces(t *testing.T) {
+	t.Setenv("ANPU_TOOL_BUDGET_SEC", "0")
+	g := &GenericScanner{
+		Spec:       &ToolSpec{Name: "missingtool", Binary: "missingtool", Args: []string{"{target}"}},
+		BinaryPath: "anpu-definitely-not-a-real-binary-xyz",
+	}
+	res, err := g.Run(context.Background(), toolRunContext())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	joined := strings.Join(res.Warnings, "\n")
+	if !strings.Contains(joined, "failed to start") {
+		t.Fatalf("warnings = %q, want start-failure wording", res.Warnings)
+	}
+}
+
+// Nonzero exit with no stdout surfaces the exit code + stderr tail as
+// the skip warning (both halves of the note are present).
+func TestGenericRunNonzeroExitNoOutputSurfaces(t *testing.T) {
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ANPU_TEST_TOOLMODE", "failer-noout")
+	t.Setenv("ANPU_TOOL_BUDGET_SEC", "0")
+	g := &GenericScanner{
+		Spec: &ToolSpec{
+			Name:   "failernoop",
+			Binary: "failernoop",
+			Args:   []string{"-test.run=TestToolModeHelper"},
+		},
+		BinaryPath: bin,
+	}
+	res, err := g.Run(context.Background(), toolRunContext())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	joined := strings.Join(res.Warnings, "\n")
+	if !strings.Contains(joined, "exit code 2") || !strings.Contains(joined, "no-output-tail") {
+		t.Fatalf("warnings = %q, want exit code 2 + stderr tail", res.Warnings)
+	}
+	if len(res.Endpoints) != 0 || len(res.Findings) != 0 {
+		t.Fatalf("failed run must not fabricate output: %+v", res)
 	}
 }

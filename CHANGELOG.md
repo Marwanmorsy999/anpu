@@ -2,6 +2,11 @@
 
 ## 0.6.0 — engine quality + reliability (2026-12)
 
+- **EmailAuth DKIM lookup failures**: selector TXT lookups that fail with
+  SERVFAIL/timeout/transport errors no longer emit the informational
+  `emailauth-dkim-unconfirmed` finding. Unknown DKIM state is reported as
+  a warning naming the failed selectors; NXDOMAIN/NODATA/empty answers
+  still emit the absence finding unchanged.
 - **Phase 0 safety net**: hermetic unit tests + fixtures (soft-404 shells, WAF block, Burp/ZAP/HAR/Nuclei samples) for DedupKey, scoring, diff/drift, import parsers, RiskGrade/CSV/MD, soft404 Jaccard, and wrapper host/parser helpers — `go test ./...` is no longer vacuous.
 - **Phases 1–2 finding credibility + FP hardening**: corroboration contract (High needs baseline + control + second signal; single-technique capped + needs-review); XSS baseline/control/context, cmdi baseline-subtract + echo-guard (never Critical), smuggling/timing caps, Nuclei/ZAP evidence-unavailable caps, dedup `disputed-sources` path; shared `fpmatch` package, fixed soft404 core, root-shell + WAF vetoes across exposure engines, expanded CDN matching, archiveurls/originip dead-logic fixes.
 - **Phase 3 ultra confirmations**: XSS second tag family → High confidence, cmdi second metachar family clears review, blind-timing delay scaling → High/High (smuggling deliberately uncapped); soft404 baselines probe random paths even for query-bearing targets.

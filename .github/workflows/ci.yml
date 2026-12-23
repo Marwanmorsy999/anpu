@@ -178,9 +178,12 @@ jobs:
             cd "$tmp"
             go mod init gosec-build >/dev/null 2>&1
             printf 'package tools\n\nimport _ "github.com/securego/gosec/v2/cmd/gosec"\n' > tools.go
-            go mod tidy
+            # Pin gosec BEFORE tidy: tidy otherwise resolves the latest gosec
+            # (v2.31.0) and its newer autofix SDK deps, then downgrading to
+            # v2.29.0 leaves missing go.sum entries for v2.29.0's own deps.
             go get github.com/securego/gosec/v2@v2.29.0
             go get golang.org/x/tools@v0.52.0
+            go mod tidy
             go build -o "$RUNNER_TEMP/gosec" github.com/securego/gosec/v2/cmd/gosec
           )
           "$RUNNER_TEMP/gosec" ./...

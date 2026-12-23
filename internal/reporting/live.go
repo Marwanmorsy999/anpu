@@ -36,6 +36,7 @@ var asciiFrames = []string{"|", "/", "-", "\\"}
 type LiveStage struct {
 	Label       string
 	Done        bool
+	Incomplete  bool
 	Skipped     bool
 	Reason      string
 	Err         error
@@ -328,7 +329,7 @@ func (l *Live) Panel(summary *models.ScanSummary, reportPath string, quiet bool,
 }
 
 func StaticStageLine(s LiveStage, opts BannerOptions) string {
-	return StageLineWithOptions(s.Label, s.Done, s.Skipped, s.Err, false, s.NewFindings, s.Warnings, opts, s.Reason)
+	return stageLineWithState(s.Label, s.Done, s.Incomplete, s.Skipped, s.Err, false, s.NewFindings, s.Warnings, opts, s.Reason)
 }
 
 func (l *Live) Animated() bool { return l.enabled }
@@ -431,6 +432,20 @@ func (l *Live) finishLineLocked(s LiveStage) string {
 			mark = "[--]"
 		}
 		return fmt.Sprintf("  %s%s%s %s  %s%s%s", gray, mark, resetC, name, gray, reason, resetC)
+	case s.Incomplete:
+		el := time.Since(l.started).Truncate(100 * time.Millisecond)
+		if l.current == "" {
+			el = 0
+		}
+		mark := fmt.Sprintf("%s[~]%s", yellow, resetC)
+		detail := fmt.Sprintf("%s%4s%s", gray, el, resetC)
+		if s.NewFindings > 0 {
+			detail = fmt.Sprintf("%s%4s  %s[!] +%d%s", gray, el, yellow, s.NewFindings, resetC)
+		}
+		if s.Warnings > 0 {
+			detail += fmt.Sprintf("  %s%d warning(s)%s", gray, s.Warnings, resetC)
+		}
+		return fmt.Sprintf("  %s %-15s  %s", mark, cyan+name+resetC, detail)
 	default:
 		el := time.Since(l.started).Truncate(100 * time.Millisecond)
 		if l.current == "" {

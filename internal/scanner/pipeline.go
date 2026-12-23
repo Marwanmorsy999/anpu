@@ -22,7 +22,11 @@ import (
 type StageProgress struct {
 	StageName string
 	Done      bool
-	Skipped   bool
+	// Incomplete marks a stage that finished with partial results
+	// (for example, a ghost-sharded run where some shards failed).
+	// Done is false for these stages; they are not a clean success.
+	Incomplete bool
+	Skipped    bool
 	// Reason explains a skip in human terms (e.g. "deep profile only").
 	// Empty when the stage ran.
 	Reason           string
@@ -428,7 +432,8 @@ func (p *Pipeline) Run(
 						postDedupCount := len(dedup(summary.Findings))
 						progress(StageProgress{
 							StageName:        st.Label,
-							Done:             true,
+							Done:             !res.Incomplete,
+							Incomplete:       res.Incomplete,
 							NewFindingsCount: postDedupCount - preDedupCount,
 							WarningsCount:    len(res.Warnings),
 							Phase:            st.Phase,
@@ -480,7 +485,8 @@ func (p *Pipeline) Run(
 			postDedupCount := len(dedup(summary.Findings))
 			progress(StageProgress{
 				StageName:        stage.Label,
-				Done:             true,
+				Done:             !result.Incomplete,
+				Incomplete:       result.Incomplete,
 				NewFindingsCount: postDedupCount - preDedupCount,
 				WarningsCount:    len(result.Warnings),
 				Phase:            stage.Phase,

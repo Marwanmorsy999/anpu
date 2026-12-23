@@ -388,6 +388,12 @@ func StageLine(label string, done, skipped bool, err error, verbose bool, findin
 // StageLineWithOptions renders a stage line — aligned, muted for skipped.
 // reason annotates skipped lines (quiet-skip gates); empty keeps the bare dash.
 func StageLineWithOptions(label string, done, skipped bool, err error, verbose bool, findings, warnings int, opts BannerOptions, reason string) string {
+	return stageLineWithState(label, done, false, skipped, err, verbose, findings, warnings, opts, reason)
+}
+
+// stageLineWithState renders one stage line with explicit state:
+// actual error, skipped, incomplete/partial, clean success.
+func stageLineWithState(label string, done, incomplete, skipped bool, err error, verbose bool, findings, warnings int, opts BannerOptions, reason string) string {
 	pad := 15
 	name := label
 	if len(name) < pad {
@@ -395,11 +401,12 @@ func StageLineWithOptions(label string, done, skipped bool, err error, verbose b
 	}
 	plain := opts.Plain || !SupportsColor()
 	// Palette
-	cOk, cFail, cSkip, cMute, rst := "", "", "", "", ""
+	cOk, cFail, cSkip, cPartial, cMute, rst := "", "", "", "", "", ""
 	if !plain && SupportsColor() {
 		cOk = phosphor
 		cFail = "\x1b[38;2;255;59;59m"
 		cSkip = muted
+		cPartial = amber
 		cMute = muted
 		rst = reset
 	}
@@ -425,6 +432,15 @@ func StageLineWithOptions(label string, done, skipped bool, err error, verbose b
 			}
 		}
 		out = fmt.Sprintf("%s%s%s %s  %s%s%s", cSkip, mark, rst, name, cMute, rsn, rst)
+	case incomplete:
+		mark := "[~]"
+		out = fmt.Sprintf("%s%s%s %s", cPartial, mark, rst, name)
+		if findings > 0 {
+			out += fmt.Sprintf("  %s+%d%s", cPartial, findings, rst)
+		}
+		if warnings > 0 {
+			out += fmt.Sprintf("  %s%d warning(s)%s", cMute, warnings, rst)
+		}
 	case done:
 		mark := "[✓]"
 		if plainMark {
@@ -445,7 +461,7 @@ func StageLineWithOptions(label string, done, skipped bool, err error, verbose b
 	default:
 		out = name
 	}
-	if verbose && done {
+	if verbose && (done || incomplete) {
 		out += fmt.Sprintf("  %s(+%d findings)%s", cMute, findings, rst)
 	}
 	return out

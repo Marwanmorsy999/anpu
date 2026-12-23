@@ -20,43 +20,48 @@ is verifiable in this repo or in the workflow runs.
   `[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Marwanmorsy999/anpu/badge)](https://scorecard.dev/viewer/?uri=github.com/Marwanmorsy999/anpu)`
   (done -- see README).
 
-## Current score: 6.2/10 (as of 2026-11-20, Scorecard v5.5.0)
+## Current score: 7.9/10 (as of 2026-12-21T19:14:00Z, Scorecard v5.5.0, commit 85981d9)
 
-Refresh this table when the score moves. Scores we disagree with say so --
-a scoreboard you cannot argue with is marketing, not measurement.
+Source: `https://api.scorecard.dev/projects/github.com/Marwanmorsy999/anpu`
+(fetched 2026-12-23; latest scheduled run on the commit shown). Refresh
+this table when the score moves. Scores we disagree with say so -- a
+scoreboard you cannot argue with is marketing, not measurement.
 
 | Check | Score | Notes |
 | ----- | ----- | ----- |
-| Overall | 6.2 | up from 4.2; remaining levers: branch protection (human), signed-release provenance detection, pinning coverage |
-| Maintained | 0 | repo under 90 days old -- self-healing with age |
-| Code-Review | 0 | structural for a solo dev; needs a second reviewer |
-| Branch-Protection | 0 | **not enabled on `main`** -- human checklist below (biggest lever) |
-| Token-Permissions | 10 | job-level least privilege everywhere |
-| Pinned-Dependencies | 5 | every action SHA-pinned as of v0.5.10 (Task 2 of the v0.5.10 cycle) |
+| Overall | 7.9 | up from 6.2; remaining levers: branch protection (human), signed-release provenance detection, pinning coverage |
+| Maintained | 10 | 30 commits and 8 issue activities in the last 90 days |
+| Code-Review | 0 | 0/11 approved changesets -- structural for a solo dev; needs a second reviewer |
+| Branch-Protection | 3 | PRs required on `main`, force pushes and deletion disabled; approvals, code-owner review, stale-review dismissal, admin enforcement and up-to-date requirement are still not enabled |
+| Token-Permissions | 9 | least privilege at job level; two workflows lack a top-level `permissions:` block (`ghcr-baseline-check.yml`, `ghcr-drift-watchdog.yml`) |
+| Pinned-Dependencies | 9 | all action, go-command and container dependencies pinned; Scorecard flags two `downloadThenRun` installs (`ci.yml`, `release.yml`) and one `pipCommand` (`ci.yml`) |
 | Security-Policy | 10 | real links to the advisory flow |
-| License | 9 | Apache-2.0 text present; SPDX identifier mismatch in winget/Homebrew fixed in Task 2 of this cycle |
-| SAST | 10 | CodeQL security-extended on push/PR/weekly |
+| License | 9 | license file present; Scorecard warns it does not contain an FSF/OSI license text |
+| SAST | 10 | CodeQL on all commits |
 | Signed-Releases | 8 | 5 of last 5 releases signed; Scorecard reports "provenance not detected" even though `gh attestation verify` passes on the published artifacts (SLSA provenance is present but not auto-detected by Scorecard) |
 | SBOM | informational | CycloneDX per archive |
 | Binary-Artifacts | 10 | no binaries tracked |
 | Dangerous-Workflow | 10 | no untrusted-code patterns |
 | Dependency-Update-Tool | 10 | Dependabot gomod + actions |
 | Packaging | 10 | release workflow detected |
-| CI-Tests | 10 | merged PRs checked |
-| Vulnerabilities | 6 | 4 upstream advisories (GO-2026-5320, GO-2026-5932, GO-2026-6860, GO-2026-6866); only GO-2026-5932 is reachable (openpgp, init-only via opt-in OOB, Fixed in: N/A, waived in CI). The other three are unreachable at the current versions (x/net html quadratic/coalescing complexity, goldmark XSS) and fixed upstream (x/net v0.62.0, goldmark v1.7.17). CI gate fails on any other affecting advisory. |
-| Fuzzing | 0 | no fuzzer integration -- roadmap |
+| CI-Tests | 10 | 11/11 merged PRs checked by CI |
+| Vulnerabilities | 8 | 2 advisories reported for project dependencies: GO-2026-5320 (goldmark, unreachable) and GO-2026-5932 (x/crypto/openpgp, init-only via opt-in OOB, waived in CI). `govulncheck ./...` in CI reports only GO-2026-5932 as reachable; the CI gate fails on any other affecting advisory. |
+| Fuzzing | 10 | Go built-in fuzz targets in `internal/importx/fuzz_test.go` |
+| CII-Best-Practices | 0 | no OpenSSF best-practices badge effort |
 | Contributors | 0 | solo project -- structural |
 
-## Advisory reconciliation (govulncheck, 2026-11-20)
+## Advisory reconciliation (govulncheck v1.8.0, 2026-12-23)
 
 | Advisory | Module | Found in | Fixed in | Reachable in anpu? | Why CI gate passes |
 | -------- | ------ | -------- | -------- | ------------------ | ------------------ |
-| GO-2026-5932 | golang.org/x/crypto/openpgp | v0.1.0-deprecated | N/A | Yes (init-only, via internal/oob/interactsh.go, opt-in OOB) | ID-scoped waiver in ci.yml; Fixed in N/A |
-| GO-2026-6866 | golang.org/x/net | v0.60.0 | v0.62.0 | No (unreachable) | govulncheck reports "not called" |
-| GO-2026-6860 | golang.org/x/net | v0.60.0 | v0.62.0 | No (unreachable) | govulncheck reports "not called" |
-| GO-2026-5320 | github.com/yuin/goldmark | v1.7.13 | v1.7.17 | No (unreachable) | govulncheck reports "not called" |
+| GO-2026-5932 | golang.org/x/crypto/openpgp | v0.1.0-deprecated | N/A | Yes (init-only, via internal/oob/interactsh.go; opt-in OOB) | ID-scoped waiver in ci.yml; Fixed in N/A |
+| GO-2026-5320 | github.com/yuin/goldmark | v1.7.13 | v1.7.17 | No (package imported, symbol not called) | govulncheck reports "not called" |
 
-Source: `govulncheck -show verbose ./...` on Go 1.27.4; module versions from `go.mod`.
+Source: `govulncheck -show verbose ./...` on 2026-12-23 with govulncheck
+v1.8.0 and the pinned `go1.27.5` toolchain; module versions from `go.mod`.
+The earlier GO-2026-6860 / GO-2026-6866 entries are gone: `golang.org/x/net`
+is v0.64.0 in `go.mod`. The CI gate still waives only GO-2026-5932 and
+fails on any other reachable advisory.
 
 ## Accepted exceptions (flagged by Scorecard, consciously kept): the
 `install.sh` pipe in `release.yml` (`downloadThenRun` -- it is our own

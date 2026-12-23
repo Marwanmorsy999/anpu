@@ -10,7 +10,7 @@ ARG NUCLEI_VERSION=v3.11.1
 # govulncheck reports as affecting reachable code (CI gate), and Go 1.27.3
 # still carries crypto/x509 GO-2026-6809 and net/http GO-2026-6859.
 # Base image pinned by digest for supply-chain integrity.
-FROM golang:1.27.4-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea AS build
+FROM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS build
 WORKDIR /src
 
 # Copy the whole module; `go mod download` runs inside the build and is
@@ -25,7 +25,7 @@ RUN CGO_ENABLED=0 go build -trimpath -o /out/anpu ./cmd/anpu
 # `go install` compiles the real nuclei binary so standard/deep profiles get
 # full template coverage in-container. Skipped entirely for the default
 # anpu target (it is not in that target's dependency graph).
-FROM golang:1.27.4-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea AS nuclei
+FROM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS nuclei
 ARG NUCLEI_VERSION
 RUN CGO_ENABLED=0 go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@${NUCLEI_VERSION} && /go/bin/nuclei --version
 

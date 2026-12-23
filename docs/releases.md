@@ -87,8 +87,8 @@ go build -o anpu ./cmd/anpu
 ./anpu --help
 ```
 
-ANPU's module declares `go 1.26.0` in `go.mod` and builds with the Go 1.27.4
-toolchain (`toolchain go1.27.4`); earlier toolchains carry reachable stdlib
+ANPU's module declares `go 1.26.0` in `go.mod` and builds with the Go 1.27.5
+toolchain (`toolchain go1.27.5`); earlier toolchains carry reachable stdlib
 advisories that the `govulncheck` CI gate flags. Dependencies are declared in
 `go.mod` and locked by `go.sum`.
 
@@ -389,11 +389,17 @@ release, never publishes it.
 
 Before creating the tag:
 
+- [ ] `gofmt -l $(find . -name '*.go')` is empty (use the pinned Go 1.27.5 toolchain).
 - [ ] `go build ./...` passes.
 - [ ] `go vet ./...` passes.
 - [ ] `go test -race ./...` passes.
-- [ ] Docker build passes.
+- [ ] `golangci-lint` passes with the CI-pinned version (`v2.15.0`).
+- [ ] `govulncheck` (CI policy, `v1.8.0`) reports only the waived `GO-2026-5932`.
+- [ ] `anpu bench --target http://127.0.0.1:8901 --format markdown --check docs/benchmark.md` passes against the controlled fixture (no real network).
+- [ ] Docker build passes (default image and the `anpu-nuclei` target).
+- [ ] Installer matrix and tamper checks pass in CI.
 - [ ] The ANPU security integration scan passes.
+- [ ] The final head SHA has an independent verifier's explicit ACCEPT (never self-review).
 - [ ] `README.md` matches the current CLI behavior.
 - [ ] `docs/cli.md`, `docs/configuration.md`, and `docs/scanners.md` match the current implementation.
 - [ ] `CHANGELOG.md` contains the release notes.

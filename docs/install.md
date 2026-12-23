@@ -68,7 +68,7 @@ sudo apk add --allow-untrusted anpu_X.Y.Z_linux_amd64.apk
 go install github.com/Marwanmorsy999/anpu/cmd/anpu@latest
 ```
 
-Requires Go 1.27.4+. Builds with `CGO_ENABLED=0`.
+Requires Go 1.27.5+. Builds with `CGO_ENABLED=0`.
 
 ## Verifying claims
 

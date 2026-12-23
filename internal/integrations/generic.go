@@ -19,7 +19,6 @@ package integrations
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -464,7 +463,7 @@ func (g *GenericScanner) execute(ctx context.Context, sc *scanner.ScanContext, b
 	if ok, reason := ToolBudgetAllow(timeout); !ok {
 		return nil, "", fmt.Sprintf("%s skipped: %s", spec.Name, reason)
 	}
-	runCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+	runCtx, cancel := context.WithTimeoutCause(ctx, time.Duration(timeout)*time.Second, errToolTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, bin, expanded...) // #nosec G204 -- ANPU orchestrates operator-installed security tools by resolved path with bounded read-only flags.
 	switch spec.Stdin {
@@ -492,12 +491,13 @@ func (g *GenericScanner) execute(ctx context.Context, sc *scanner.ScanContext, b
 	// tool happened to print output first. normalize() attaches it as
 	// a stage warning; the empty-output branch below folds it into
 	// the skip reason. Exit 0 leaves the note empty (no noise).
-	timedOut := runCtx.Err() == context.DeadlineExceeded
-	scanLimit := errors.Is(ctx.Err(), context.DeadlineExceeded)
+	timedOut, scanLimit := false, false
+	if runErr != nil {
+		timedOut, scanLimit = classifyRunDeadline(runCtx)
+	}
 	noteErr := runErr
-	if scanLimit && runErr != nil {
+	if scanLimit {
 		noteErr = fmt.Errorf("%w: %w", errScanTimeLimit, runErr)
-		timedOut = false
 	}
 	g.lastFailNote = toolFailureNote(spec.Name, noteErr, stderr.String(), timedOut)
 	if len(bytes.TrimSpace(out)) == 0 {

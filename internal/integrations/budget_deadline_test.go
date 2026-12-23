@@ -80,3 +80,28 @@ func TestExecuteOwnTimeoutReportsToolTimeout(t *testing.T) {
 		t.Fatalf("skipped = %q, own timeout must not blame the scan time limit", skipped)
 	}
 }
+
+// A shorter tool timeout with a later parent deadline still reports
+// the tool's own timeout; the parent deadline did not cause the stop.
+func TestExecuteShorterToolTimeoutThanParentDeadline(t *testing.T) {
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ANPU_TEST_SLEEPER", "1")
+	t.Setenv("ANPU_TOOL_BUDGET_SEC", "0")
+
+	g := &GenericScanner{Spec: &ToolSpec{Name: "sleeper", TimeoutSec: 1}}
+	sc := &scanner.ScanContext{
+		Target: &scanner.ValidatedTarget{Raw: "https://example.com", Host: "example.com"},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, _, skipped := g.execute(ctx, sc, bin, []string{"-test.run=^TestBudgetSleeperHelper$"}, nil)
+	if !strings.Contains(skipped, "timed out after 1s") {
+		t.Fatalf("skipped = %q, want tool timeout wording", skipped)
+	}
+	if strings.Contains(skipped, "scan time limit") {
+		t.Fatalf("skipped = %q, must not blame the later parent deadline", skipped)
+	}
+}

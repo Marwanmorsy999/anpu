@@ -14,7 +14,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -113,7 +112,7 @@ func (n *NucleiScanner) Run(ctx context.Context, sc *scanner.ScanContext) (scann
 		return n.runEmbedded(ctx, sc)
 	}
 
-	runCtx, cancel := context.WithTimeout(ctx, n.Timeout)
+	runCtx, cancel := context.WithTimeoutCause(ctx, n.Timeout, errToolTimeout)
 	defer cancel()
 
 	args := []string{"-target", sc.Target.Raw, "-jsonl", "-silent", "-no-color"}
@@ -157,11 +156,10 @@ func (n *NucleiScanner) Run(ctx context.Context, sc *scanner.ScanContext) (scann
 	if waitErr != nil {
 		// Surface the failure kind (exit code / signal / timeout) plus
 		// the bounded stderr tail; partial results stay included.
+		timedOut, scanLimit := classifyRunDeadline(runCtx)
 		noteErr := waitErr
-		timedOut := runCtx.Err() == context.DeadlineExceeded
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		if scanLimit {
 			noteErr = fmt.Errorf("%w: %w", errScanTimeLimit, waitErr)
-			timedOut = false
 		}
 		if note := toolFailureNote("nuclei", noteErr, stderr.String(), timedOut); note != "" {
 			warnings = append(warnings, note+" (results captured so far are still included)")

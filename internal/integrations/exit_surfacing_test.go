@@ -33,6 +33,8 @@ func TestToolModeHelper(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "chatty stderr warning")
 		fmt.Println("https://example.com/found")
 		os.Exit(0)
+	case "empty-ok":
+		os.Exit(0)
 	case "sleeper-out":
 		fmt.Fprintln(os.Stderr, "fatal: slow-boom-tail")
 		fmt.Println("https://example.com/found")
@@ -307,6 +309,37 @@ func TestRunCaptureTimeoutSentinel(t *testing.T) {
 	}
 }
 
+// A shorter tool timeout with a later parent deadline: the cause
+// records the tool's own timeout firing first, so the warning keeps
+// tool-timeout wording even though the parent still has a deadline.
+func TestRunCaptureShorterToolTimeoutThanParentDeadline(t *testing.T) {
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ANPU_TEST_SLEEPER", "1")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, _, runErr := runCapture(ctx, 200*time.Millisecond, bin, "-test.run=^TestBudgetSleeperHelper$")
+	if runErr == nil {
+		t.Fatal("want error from tool-timeout runCapture")
+	}
+	if !errors.Is(runErr, errToolTimeout) {
+		t.Fatalf("err = %v, want errToolTimeout wrap", runErr)
+	}
+	if errors.Is(runErr, errScanTimeLimit) {
+		t.Fatalf("err = %v, tool timeout must not wrap errScanTimeLimit", runErr)
+	}
+	note := runFailureNote("sleeper", runErr, "")
+	if !strings.Contains(note, "timed out") {
+		t.Fatalf("note = %q, want tool timeout wording", note)
+	}
+	if strings.Contains(note, "scan time limit") {
+		t.Fatalf("note = %q, must not blame the later parent deadline", note)
+	}
+}
+
 // A caller deadline (the overall scan time limit/budget) expiring
 // before the tool's own timeout must be reported as scan time limit
 // expiry, never as the tool reaching its own timeout.
@@ -413,6 +446,39 @@ func TestRunCaptureCancellationNotWordingTimeout(t *testing.T) {
 	note := runFailureNote("sleeper", runErr, "")
 	if strings.Contains(note, "timed out") {
 		t.Fatalf("cancelled run worded as timeout: %q", note)
+	}
+}
+
+// Successful empty-output completion (exit 0, no stdout/stderr) is not
+// timeout or scan-limit expiry, even when a parent deadline exists.
+func TestGenericRunSuccessfulEmptyOutputCompletion(t *testing.T) {
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ANPU_TEST_TOOLMODE", "empty-ok")
+	t.Setenv("ANPU_TOOL_BUDGET_SEC", "0")
+	g := &GenericScanner{
+		Spec: &ToolSpec{
+			Name:       "emptyok",
+			Binary:     "emptyok",
+			Args:       []string{"-test.run=^TestToolModeHelper$"},
+			TimeoutSec: 60,
+		},
+		BinaryPath: bin,
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	res, err := g.Run(ctx, toolRunContext())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	joined := strings.Join(res.Warnings, "\n")
+	if !strings.Contains(joined, "completed with no findings on this target") {
+		t.Fatalf("warnings = %q, want normal empty-output completion", res.Warnings)
+	}
+	if strings.Contains(joined, "timed out") || strings.Contains(joined, "scan time limit") {
+		t.Fatalf("warnings = %q, successful empty run must not report a timeout/limit", res.Warnings)
 	}
 }
 

@@ -220,6 +220,20 @@ var (
 	errScanTimeLimit = errors.New("scan time limit expired")
 )
 
+// classifyRunDeadline reports which deadline stopped a run context
+// created with context.WithTimeoutCause(ctx, timeout, errToolTimeout).
+// The cause records the deadline that fired first, so a later parent
+// expiry cannot reclassify a tool that already reached its own timeout.
+func classifyRunDeadline(runCtx context.Context) (toolTimeout, scanLimit bool) {
+	if errors.Is(context.Cause(runCtx), errToolTimeout) {
+		return true, false
+	}
+	if runCtx.Err() == context.DeadlineExceeded {
+		return false, true
+	}
+	return false, false
+}
+
 // maxStderrTailRunes bounds the stderr tail carried into warning text.
 // 500 runes matches the long-standing capture bound in this package
 // (runCapture, nuclei, ZAP) so reports stay bounded no matter how
@@ -301,7 +315,7 @@ func runFailureNote(name string, err error, stderr string) string {
 // for diagnostics as a bounded tail (see stderrTail); expiry is marked
 // with errToolTimeout so callers can surface it via runFailureNote.
 func runCapture(ctx context.Context, timeout time.Duration, path string, args ...string) (stdout []byte, stderr string, err error) {
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	runCtx, cancel := context.WithTimeoutCause(ctx, timeout, errToolTimeout)
 	defer cancel()
 
 	cmd := exec.CommandContext(runCtx, path, args...) // #nosec G204 -- ANPU orchestrates operator-installed security tools by resolved path with bounded read-only flags.
@@ -310,11 +324,12 @@ func runCapture(ctx context.Context, timeout time.Duration, path string, args ..
 	cmd.Stderr = &serr
 	err = cmd.Run()
 	if err != nil {
+		toolTimeout, scanLimit := classifyRunDeadline(runCtx)
 		switch {
-		case errors.Is(ctx.Err(), context.DeadlineExceeded):
-			err = fmt.Errorf("%w: %w", errScanTimeLimit, err)
-		case runCtx.Err() == context.DeadlineExceeded:
+		case toolTimeout:
 			err = fmt.Errorf("%w after %s: %w", errToolTimeout, timeout, err)
+		case scanLimit:
+			err = fmt.Errorf("%w: %w", errScanTimeLimit, err)
 		}
 	}
 	stderr = stderrTail(serr.String(), maxStderrTailRunes)

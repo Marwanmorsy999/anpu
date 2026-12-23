@@ -406,6 +406,50 @@ func TestWrappersScanTimeLimitNotToolTimeout(t *testing.T) {
 	})
 }
 
+// Shorter tool timeout with a later parent deadline: wrappers keep
+// tool-timeout wording and do not blame the parent scan limit.
+func TestWrappersShorterToolTimeoutThanParentDeadline(t *testing.T) {
+	t.Setenv("ANPU_TOOL_BUDGET_SEC", "0")
+	withStubWrapperDNS(t)
+	tool := writeFakeTool(t, "faketool")
+
+	t.Run("dnsx", func(t *testing.T) {
+		t.Setenv("ANPU_TEST_TOOLMODE", "sleeper-noout")
+		s := &DNSxScanner{BinaryPath: tool, Timeout: 1 * time.Second}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		res, err := s.Run(ctx, wrapperScanContext("example.com"))
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		w := warningsText(res)
+		if !strings.Contains(w, "timed out") {
+			t.Fatalf("warnings = %q, want tool timeout wording", res.Warnings)
+		}
+		if strings.Contains(w, "scan time limit") {
+			t.Fatalf("warnings = %q, must not blame the later parent deadline", res.Warnings)
+		}
+	})
+
+	t.Run("nuclei", func(t *testing.T) {
+		t.Setenv("ANPU_TEST_TOOLMODE", "nuclei-sleeper")
+		s := &NucleiScanner{BinaryPath: tool, Timeout: 1 * time.Second}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		res, err := s.Run(ctx, wrapperScanContext("example.com"))
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		w := warningsText(res)
+		if !strings.Contains(w, "timed out") {
+			t.Fatalf("warnings = %q, want tool timeout wording", res.Warnings)
+		}
+		if strings.Contains(w, "scan time limit") {
+			t.Fatalf("warnings = %q, must not blame the later parent deadline", res.Warnings)
+		}
+	})
+}
+
 // verifyHosts uses the wrapper resolver seam: reachable hosts are kept
 // (no real DNS in tests).
 func TestVerifyHostsUsesStubResolver(t *testing.T) {

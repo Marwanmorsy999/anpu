@@ -20,10 +20,10 @@ is verifiable in this repo or in the workflow runs.
   `[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Marwanmorsy999/anpu/badge)](https://scorecard.dev/viewer/?uri=github.com/Marwanmorsy999/anpu)`
   (done -- see README).
 
-## Current score: 7.9/10 (as of 2026-12-23T23:13:50Z, Scorecard v5.5.0, commit 5c0b7db)
+## Current score: 7.9/10 (as of 2026-12-24T00:04:41Z, Scorecard v5.5.0, commit 6856d87)
 
 Source: `https://api.scorecard.dev/projects/github.com/Marwanmorsy999/anpu`
-(fetched 2026-12-23 UTC; latest result on the commit shown). Refresh
+(fetched 2026-12-24 UTC; latest result on the commit shown). Refresh
 this table when the score moves. Scores we disagree with say so -- a
 scoreboard you cannot argue with is marketing, not measurement.
 
@@ -31,7 +31,7 @@ scoreboard you cannot argue with is marketing, not measurement.
 | ----- | ----- | ----- |
 | Overall | 7.9 | up from 6.2; remaining levers: branch protection (human), signed-release provenance detection, pinning coverage |
 | Maintained | 10 | 30 commits and 8 issue activities in the last 90 days |
-| Code-Review | 0 | 0/8 approved changesets -- structural for a solo dev; needs a second reviewer |
+| Code-Review | 0 | 0/9 approved changesets -- structural for a solo dev; needs a second reviewer |
 | Branch-Protection | 3 | PRs required on `main`, force pushes and deletion disabled; approvals, code-owner review, stale-review dismissal, last-push approval, admin enforcement and up-to-date requirement are still not enabled |
 | Token-Permissions | 9 | least privilege at job level; two workflows lack a top-level `permissions:` block (`ghcr-baseline-check.yml`, `ghcr-drift-watchdog.yml`) |
 | Pinned-Dependencies | 9 | all action, go-command and container dependencies pinned; Scorecard flags two `downloadThenRun` installs (`ci.yml`, `release.yml`) and one `pipCommand` (`ci.yml`) |
@@ -44,7 +44,7 @@ scoreboard you cannot argue with is marketing, not measurement.
 | Dangerous-Workflow | 10 | no untrusted-code patterns |
 | Dependency-Update-Tool | 10 | Dependabot gomod + actions |
 | Packaging | 10 | release workflow detected |
-| CI-Tests | 10 | 8/8 merged PRs checked by CI |
+| CI-Tests | 10 | 9/9 merged PRs checked by CI |
 | Vulnerabilities | 8 | 2 advisories reported for project dependencies: GO-2026-5320 (goldmark, unreachable) and GO-2026-5932 (x/crypto/openpgp, init-only via opt-in OOB, waived in CI). `govulncheck ./...` in CI reports only GO-2026-5932 as reachable; the CI gate fails on any other affecting advisory. |
 | Fuzzing | 10 | Go built-in fuzz targets in `internal/importx/fuzz_test.go` |
 | CII-Best-Practices | 0 | no OpenSSF best-practices badge effort |

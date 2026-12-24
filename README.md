@@ -385,7 +385,7 @@ Install recipes for optional tools: `anpu tools install --help`.
 
 ## 14. Known limitations / Roadmap
 
-Recent engine-quality work (see CHANGELOG "Unreleased — engine quality series"): hermetic test safety net; corroboration contract for active findings; shared FP matching (soft-404/WAF/CDN/app-shell); ultra-only confirmations; honest `anpu tools` doctor + wrapper budgets; CSV/MD exports and history/show/query filtering; decomposed CLI with versioned checkpoints.
+Recent engine-quality work (see CHANGELOG "0.6.0 — engine quality + reliability"): hermetic test safety net; corroboration contract for active findings; shared FP matching (soft-404/WAF/CDN/app-shell); ultra-only confirmations; honest `anpu tools` doctor + wrapper budgets; CSV/MD exports and history/show/query filtering; decomposed CLI with versioned checkpoints.
 
 - **Module import path:** `go.mod` declares `github.com/Marwanmorsy999/anpu`, matching the repository URL. Fresh `git clone https://github.com/Marwanmorsy999/anpu` + `go build ./...` works with zero replace directives.
 - **External tools:** many wrappers require manual setup or `--adversarial --confirm-authorized`. See `anpu tools` and `docs/scanners.md` for the minimal set per profile.

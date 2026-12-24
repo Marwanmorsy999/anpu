@@ -2,7 +2,7 @@
 
 ## 0.6.0 — engine quality + reliability (2026-12)
 
-- **EmailAuth DKIM lookup failures**: selector TXT lookups that fail with
+- **EmailAuth DKIM lookup failures (PR #159)**: selector TXT lookups that fail with
   SERVFAIL/timeout/transport errors no longer emit the informational
   `emailauth-dkim-unconfirmed` finding. Unknown DKIM state is reported as
   a warning naming the failed selectors; NXDOMAIN/NODATA/empty answers
@@ -14,10 +14,10 @@
 - **Phase 5 operator UX**: `scan --csv/--md`, `query --dir`, `history --target/--json`, `show --severity/--limit/--long` + phase timings, shared target normalization, documented diff/drift/watch identity models, dead terminal banner removed, worst-first HTML.
 - **Phase 6 decomposition**: `scan.go` 1818 → ~740 lines (`runtime.go`, `client.go`, `reports.go`, `pipeline_stages.go`, `modules.go`, `targets.go`); checkpoints versioned (legacy/future files restart fresh with a warning). Pre/post binaries verified byte-identical findings on advanced + ultra fixture scans.
 - **Confirmed-tier detection (since v0.5.11)**: reflected-XSS baseline/control/second-signal corroboration with an element/event/context classifier; open-redirect two-family corroboration; SSTI math-differential stage; CRLF header-injection stage; backup archive magic-proof confirmation; exposed-config corroborated secret patterns; placeholder value-awareness; shared corroboration primitives extracted to `internal/evidence`.
-- **Reliability and failure surfacing (PR #158)**: external-tool failures (nonzero exit, signal, timeout, start failure) attach a stage warning with the failure kind plus a bounded stderr tail, including when usable stdout was still parsed; stage error paths keep partial findings and warnings but are never checkpointed as completed; DNSIntel distinguishes genuine NXDOMAIN/NODATA from unknown lookup failures (SERVFAIL/timeout/transport) and warns instead of emitting false missing-SPF/DMARC findings; ghost-sharded Active checkpoints mark the stage incomplete with the failed shard's endpoints and `--resume` retries only those shards while keeping successful shard results.
+- **Reliability and failure surfacing (PR #158)**: external-tool failures (nonzero exit, signal, tool timeout, scan time-limit expiry, start failure; the warning distinguishes a tool's own timeout from the overall scan time limit) attach a stage warning with the failure kind plus a bounded stderr tail, including when usable stdout was still parsed; stage error paths keep partial findings and warnings but are never checkpointed as completed; DNSIntel distinguishes genuine NXDOMAIN/NODATA from unknown lookup failures (SERVFAIL/timeout/transport) and warns instead of emitting false missing-SPF/DMARC findings; ghost-sharded Active checkpoints mark the stage incomplete with the failed shard's endpoints and `--resume` retries only those shards while keeping successful shard results.
 - **Budgets and intel**: hard per-stage `--budget` deadlines, metadata dial bound, bounded retries and session cache for historical external sources, complete third-party intel egress inventory in `docs/scanners.md`.
 - **Testing, harness and CI**: head-to-head detection harness and numbers, import-parser fuzz targets, fixture-level budget parity for all 41 budgeted stages, adversarial fabrication-farm tests, GHCR baseline proposal and drift watchdog, release-train deduplication, action-pin check.
-- **Toolchain and docs**: Go 1.27.5 (`toolchain go1.27.5`) for govulncheck stdlib advisories; Dockerfile base digest, README badge and install/development/release docs aligned; trust page refreshed from the 2026-12-21 Scorecard run and a fresh govulncheck reconciliation.
+- **Toolchain and docs**: Go 1.27.5 (`toolchain go1.27.5`) for govulncheck stdlib advisories; Dockerfile base digest, README badge and install/development/release docs aligned; trust page refreshed from the 2026-12-23 Scorecard run on `5c0b7db` and a fresh govulncheck reconciliation.
 
 ## 0.5.11
 

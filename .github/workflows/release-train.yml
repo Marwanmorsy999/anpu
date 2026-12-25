@@ -5,10 +5,16 @@
 # does not publish from unreviewed automation. Instead, on the 1st of
 # each month (or on demand), this workflow computes the next minor
 # version, snapshots the benchmark table, and opens a release-tracking
-# issue with the full checklist. A maintainer reviews, tags, and closes
-# the loop. Invariant (one open train at a time): re-runs in the same
-# month skip when the issue already exists; opening a new train
-# supersedes (closes) any prior open train issues.
+# issue with the full checklist and independent-verifier fields. A
+# maintainer reviews, tags, and closes the loop. Invariant (one open
+# train at a time): re-runs in the same month skip when the issue already
+# exists; opening a new train creates and verifies the replacement issue
+# before closing prior open train issues. A scheduled run cannot receive
+# a reviewer input, so its issue starts with the verifier UNASSIGNED
+# (release blocked until assigned). Manual runs are rejected outside the
+# default branch before any issue mutation. Workflow concurrency
+# serializes runs so two executions cannot create duplicate monthly
+# release-train issues.
 name: Release train
 
 on:
@@ -21,10 +27,18 @@ on:
         description: Override version (e.g. v0.4.0). Empty = next minor after latest release.
         required: false
         default: ""
+      reviewer:
+        description: Optional eligible repository collaborator to assign as independent verifier. Empty = UNASSIGNED (release blocked).
+        required: false
+        default: ""
 
 permissions:
   contents: read
   issues: write
+
+concurrency:
+  group: release-train
+  cancel-in-progress: false
 
 jobs:
   train:
@@ -38,74 +52,10 @@ jobs:
       - name: Open release-train issue
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_OWNER: ${{ github.repository_owner }}
+          REF_NAME: ${{ github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           VERSION_OVERRIDE: ${{ inputs.version }}
-        run: |
-          set -euo pipefail
-          if [ -n "$VERSION_OVERRIDE" ]; then
-            NEXT="$VERSION_OVERRIDE"
-          else
-            LATEST="$(gh release list --limit 1 --json tagName --jq '.[0].tagName' 2>/dev/null || echo '')"
-            if [ -z "$LATEST" ] || [ "$LATEST" = "null" ]; then
-              NEXT="v0.1.0"
-            else
-              NEXT="v$(echo "$LATEST" | sed 's/^v//' | awk -F. '{print $1"."($2+1)".0"}')"
-            fi
-          fi
-          MONTH="$(date -u +%Y-%m)"
-          TITLE="Release train $NEXT ($MONTH)"
-          if [ -n "$(gh issue list --state open --search "$TITLE in:title" --json number --jq '.[0].number')" ]; then
-            echo "Issue already open for $TITLE — nothing to do."
-            exit 0
-          fi
-          # Close any previous open train issues: shipped ones directly,
-          # unshipped ones as superseded (one open train at a time).
-          for n in $(gh issue list --state open --search "Release train in:title" --json number --jq '.[].number'); do
-            t="$(gh issue view "$n" --json title --jq '.title')"
-            ver="$(echo "$t" | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true)"
-            if [ -n "$ver" ] && gh release view "$ver" >/dev/null 2>&1; then
-              gh issue close "$n" -c "Release $ver shipped — closing train issue."
-            else
-              gh issue close "$n" -c "Superseded by the new release train issue '$TITLE' — one open train at a time (release-train dedupe)."
-            fi
-          done
-          BASE="$(git describe --tags --abbrev=0 2>/dev/null || echo '')"
-          if [ -n "$BASE" ]; then
-            # '|| true': head closing the pipe early (SIGPIPE) must not
-            # fail the run under 'set -o pipefail'.
-            CHANGES="$(git log "$BASE"..HEAD --oneline | head -n 50 || true)"
-          else
-            CHANGES="$(git log --oneline | head -n 50 || true)"
-          fi
-          BENCH="benchmark table not found (docs/benchmark.md markers missing)"
-          if grep -q "BENCH:START" docs/benchmark.md 2>/dev/null; then
-            BENCH="$(sed -n '/BENCH:START/,/BENCH:END/p' docs/benchmark.md)"
-          fi
-          {
-            echo "Monthly release candidate **$NEXT**. Human-owned tagging:"
-            echo "review the checklist, update CHANGELOG, then \`git tag $NEXT && git push origin $NEXT\`."
-            echo ""
-            echo "## Pre-tag checklist (from docs/releases.md)"
-            echo ""
-            echo "- [ ] \`main\` is green in CI (including the benchmark gate)."
-            echo "- [ ] CHANGELOG.md covers everything below."
-            echo "- [ ] Benchmark table is fresh (\`anpu bench --format markdown --check docs/benchmark.md\`)."
-            echo "- [ ] Version/tag choice is intentional (minor per cadence; patch for fixes only)."
-            echo ""
-            echo "## Changes since ${BASE:-the beginning}"
-            echo ""
-            echo '```'
-            echo "$CHANGES"
-            echo '```'
-            echo ""
-            echo "## Benchmark snapshot (shipped with the notes)"
-            echo ""
-            echo "$BENCH"
-            echo ""
-            echo "## Post-publish (release.yml verifies most of this automatically)"
-            echo ""
-            echo "- [ ] \`checksums.txt\` + \`checksums.txt.sigstore.json\` present."
-            echo "- [ ] CycloneDX SBOMs present per archive."
-            echo "- [ ] \`cosign verify-blob\` and \`gh attestation verify\` pass."
-            echo "- [ ] Release notes identify features, fixes, limitations, breaking changes."
-          } > /tmp/train.md
-          gh issue create --title "$TITLE" --body-file /tmp/train.md
+          REVIEWER_INPUT: ${{ inputs.reviewer }}
+        run: bash scripts/release-train.sh

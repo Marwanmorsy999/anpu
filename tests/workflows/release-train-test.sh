@@ -73,6 +73,10 @@ if [ "$cmd" = "issue" ] && [ "$sub" = "view" ]; then
       if [ -f "$state/body_$n" ]; then cat "$state/body_$n"; fi
       exit 0
       ;;
+    *"--json state"*)
+      if [ -f "$state/state_$n" ]; then cat "$state/state_$n"; else printf 'OPEN\n'; fi
+      exit 0
+      ;;
     *"--json title"*)
       if [ -f "$state/title_$n" ]; then
         cat "$state/title_$n"
@@ -85,6 +89,10 @@ if [ "$cmd" = "issue" ] && [ "$sub" = "view" ]; then
 fi
 
 if [ "$cmd" = "issue" ] && [ "$sub" = "create" ]; then
+  if [ -f "$state/fail_create" ]; then
+    echo "simulated issue creation failure" >&2
+    exit 1
+  fi
   printf '%s\n' "$*" > "$state/create_args.txt"
   shift 2
   while [ "$#" -gt 0 ]; do
@@ -100,6 +108,12 @@ if [ "$cmd" = "issue" ] && [ "$sub" = "create" ]; then
       *) shift ;;
     esac
   done
+  if [ -f "$state/create_wrong_title" ]; then
+    printf 'Wrong replacement title\n' > "$state/title_999"
+  else
+    printf '%s\n' "$FAKE_TITLE" > "$state/title_999"
+  fi
+  printf 'OPEN\n' > "$state/state_999"
   echo "https://github.com/example/anpu/issues/999"
   exit 0
 fi
@@ -165,6 +179,8 @@ run_train() {
     FAKE_TITLE="$TITLE" \
     GH_REPO="Marwanmorsy999/anpu" \
     RELEASE_OWNER="Marwanmorsy999" \
+    REF_NAME="${TEST_REF_NAME:-main}" \
+    DEFAULT_BRANCH="${TEST_DEFAULT_BRANCH:-main}" \
     VERSION_OVERRIDE="v9.9.9" \
     REVIEWER_INPUT="$reviewer" \
     bash "$SCRIPT" 2>&1)"
@@ -217,7 +233,7 @@ else
   check 1-scheduled no-assignee fail "unexpected assignee: $(cat "$STATE/created_assignee.txt")"
 fi
 
-# --- case 1b: scheduled run closes old train only after creating new issue ---
+# --- case 1b: create+verify new issue before closing old train issue ---
 new_state
 printf '77\n' > "$STATE/open_old"
 run_train case1b-supersede ""
@@ -226,6 +242,19 @@ if [ "$RC" -eq 0 ] && grep -Eq '^issue close 77 ' "$STATE/calls.log"; then
   check 1b-supersede old-closed ok "old train issue superseded"
 else
   check 1b-supersede old-closed fail "old train issue was not closed (exit=$RC)"
+fi
+title_line="$(grep -n '^issue view 999 --json title ' "$STATE/calls.log" | head -n1 | cut -d: -f1)"
+state_line="$(grep -n '^issue view 999 --json state ' "$STATE/calls.log" | head -n1 | cut -d: -f1)"
+close_line="$(grep -n '^issue close 77 ' "$STATE/calls.log" | head -n1 | cut -d: -f1)"
+if [ -n "$title_line" ] && [ -n "$state_line" ] && [ -n "$close_line" ] && [ "$title_line" -lt "$close_line" ] && [ "$state_line" -lt "$close_line" ]; then
+  check 1b-supersede verify-before-close ok "new issue title and state verified before old issue closed"
+else
+  check 1b-supersede verify-before-close fail "verification did not precede close (title=$title_line state=$state_line close=$close_line)"
+fi
+if grep -Eq '^issue close 999( |$)' "$STATE/calls.log"; then
+  check 1b-supersede new-not-closed fail "the newly created issue was closed"
+else
+  check 1b-supersede new-not-closed ok "newly created issue stayed open"
 fi
 
 # --- case 2: valid eligible reviewer is validated then assigned --------------
@@ -393,6 +422,151 @@ if has_mutation; then
   check 9-no-clear no-mutations fail "rerun without reviewer mutated the issue"
 else
   check 9-no-clear no-mutations ok "no issue mutations"
+fi
+
+# --- case 10: manual run from a feature branch is rejected before gh calls ---
+new_state
+printf 'alice\n' > "$STATE/eligible"
+printf '77\n' > "$STATE/open_old"
+TEST_REF_NAME=feature/release-train run_train case10-feature-branch alice
+TEST_REF_NAME=main
+say "--- case 10-feature-branch (exit $RC) ---"
+if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q 'must run from the default branch'; then
+  check 10-feature-branch rejected ok "feature branch rejected with default-branch message"
+else
+  check 10-feature-branch rejected fail "feature branch was not rejected (exit=$RC)"
+fi
+if [ -s "$STATE/calls.log" ]; then
+  check 10-feature-branch no-gh-calls fail "gh was called before branch rejection: $(head -n1 "$STATE/calls.log")"
+else
+  check 10-feature-branch no-gh-calls ok "no gh calls or issue mutations on feature branch"
+fi
+
+# --- case 11: simulated creation failure protects the previous issue --------
+new_state
+printf '77\n' > "$STATE/open_old"
+: > "$STATE/fail_create"
+run_train case11-create-failure ""
+say "--- case 11-create-failure (exit $RC) ---"
+if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q 'previous open release-train issues were not closed'; then
+  check 11-create-failure failed ok "creation failure stopped the run with a clear message"
+else
+  check 11-create-failure failed fail "creation failure was not handled clearly (exit=$RC): $OUT"
+fi
+if grep -Eq '^issue close ' "$STATE/calls.log"; then
+  check 11-create-failure old-protected fail "an existing issue was closed after creation failure"
+else
+  check 11-create-failure old-protected ok "previous issue was not closed after creation failure"
+fi
+if grep -Eq '^issue create ' "$STATE/calls.log"; then
+  check 11-create-failure attempted ok "issue creation was attempted"
+else
+  check 11-create-failure attempted fail "issue creation was not attempted"
+fi
+
+# --- case 12: replacement verification failure protects previous issue ------
+new_state
+printf '77\n' > "$STATE/open_old"
+: > "$STATE/create_wrong_title"
+run_train case12-verify-failure ""
+say "--- case 12-verify-failure (exit $RC) ---"
+if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q 'failed verification'; then
+  check 12-verify-failure rejected ok "replacement verification failure rejects the run"
+else
+  check 12-verify-failure rejected fail "verification failure was not rejected (exit=$RC): $OUT"
+fi
+if grep -Eq '^issue close ' "$STATE/calls.log"; then
+  check 12-verify-failure old-protected fail "an existing issue was closed after verification failure"
+else
+  check 12-verify-failure old-protected ok "previous issue was not closed after verification failure"
+fi
+
+# --- case 13: assigned reviewer with known checklist placeholder is repaired -
+new_state
+printf '115\n' > "$STATE/same_issue"
+printf 'alice\n' > "$STATE/assignees_115"
+printf 'alice\n' > "$STATE/eligible"
+cat > "$STATE/body_115" <<'EOF'
+- **Independent verifier:** @alice (assigned; must not be an implementer of reviewed changes)
+- [ ] Independent verifier assigned **before implementation PRs begin**: **UNASSIGNED — release blocked until assigned.**
+EOF
+run_train case13-repair-checklist alice
+say "--- case 13-repair-checklist (exit $RC) ---"
+if [ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -q 'Repaired known reviewer-field'; then
+  check 13-repair-checklist repaired ok "known checklist placeholder repaired"
+else
+  check 13-repair-checklist repaired fail "checklist placeholder was not repaired (exit=$RC): $OUT"
+fi
+if grep -Eq '^issue edit 115 --body ' "$STATE/calls.log" && grep -Fq -- '- [x] Independent verifier assigned **before implementation PRs begin**: @alice' "$STATE/last_edit.txt" && grep -Fq -- '- **Independent verifier:** @alice' "$STATE/last_edit.txt"; then
+  check 13-repair-checklist body ok "body has both expected reviewer fields"
+else
+  check 13-repair-checklist body fail "body was not repaired correctly"
+fi
+if grep -Eq '^issue (create|close)' "$STATE/calls.log" 2>/dev/null; then
+  check 13-repair-checklist no-duplicate fail "repair created or closed an issue"
+else
+  check 13-repair-checklist no-duplicate ok "no duplicate issue created"
+fi
+
+# --- case 13b: assigned reviewer with known field placeholder is repaired ---
+new_state
+printf '115\n' > "$STATE/same_issue"
+printf 'alice\n' > "$STATE/assignees_115"
+printf 'alice\n' > "$STATE/eligible"
+cat > "$STATE/body_115" <<'EOF'
+- **Independent verifier:** **UNASSIGNED — release blocked until assigned.**
+- [x] Independent verifier assigned **before implementation PRs begin**: @alice
+EOF
+run_train case13b-repair-field alice
+say "--- case 13b-repair-field (exit $RC) ---"
+if [ "$RC" -eq 0 ] && grep -Fq -- '- **Independent verifier:** @alice (assigned; must not be an implementer of reviewed changes)' "$STATE/last_edit.txt"; then
+  check 13b-repair-field repaired ok "known verifier field placeholder repaired"
+else
+  check 13b-repair-field repaired fail "verifier field placeholder was not repaired (exit=$RC): $OUT"
+fi
+
+# --- case 14: assigned reviewer with wrong verifier field fails closed -------
+new_state
+printf '115\n' > "$STATE/same_issue"
+printf 'alice\n' > "$STATE/assignees_115"
+printf 'alice\n' > "$STATE/eligible"
+cat > "$STATE/body_115" <<'EOF'
+- **Independent verifier:** @bob (assigned; must not be an implementer of reviewed changes)
+- [x] Independent verifier assigned **before implementation PRs begin**: @alice
+EOF
+run_train case14-bad-field alice
+say "--- case 14-bad-field (exit $RC) ---"
+if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q 'reviewer fields are missing, conflicting, or inconsistent'; then
+  check 14-bad-field rejected ok "wrong verifier field failed closed"
+else
+  check 14-bad-field rejected fail "wrong verifier field was not rejected (exit=$RC): $OUT"
+fi
+if has_mutation; then
+  check 14-bad-field no-mutations fail "inconsistent body was edited"
+else
+  check 14-bad-field no-mutations ok "no issue changes on inconsistent body"
+fi
+
+# --- case 15: assigned reviewer with wrong checklist fails closed -----------
+new_state
+printf '115\n' > "$STATE/same_issue"
+printf 'alice\n' > "$STATE/assignees_115"
+printf 'alice\n' > "$STATE/eligible"
+cat > "$STATE/body_115" <<'EOF'
+- **Independent verifier:** @alice (assigned; must not be an implementer of reviewed changes)
+- [x] Independent verifier assigned **before implementation PRs begin**: @bob
+EOF
+run_train case15-bad-checklist alice
+say "--- case 15-bad-checklist (exit $RC) ---"
+if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q 'reviewer fields are missing, conflicting, or inconsistent'; then
+  check 15-bad-checklist rejected ok "wrong checklist failed closed"
+else
+  check 15-bad-checklist rejected fail "wrong checklist was not rejected (exit=$RC): $OUT"
+fi
+if has_mutation; then
+  check 15-bad-checklist no-mutations fail "inconsistent checklist was edited"
+else
+  check 15-bad-checklist no-mutations ok "no issue changes on inconsistent checklist"
 fi
 
 if [ "$FAILURES" -gt 0 ]; then

@@ -406,8 +406,14 @@ the workflow never guesses or auto-selects a reviewer. A manual dispatch
 accepts an optional `reviewer` input:
 
 ```sh
-gh workflow run release-train.yml -f reviewer=<github-login>
+gh workflow run release-train.yml --ref main -f reviewer=<github-login>
 ```
+
+Manual runs must use the default branch. The workflow rejects a manual run
+from any other ref before any issue or assignee change. Workflow
+concurrency serializes executions (`group: release-train`,
+`cancel-in-progress: false`) so concurrent runs cannot create duplicate
+monthly release-train issues.
 
 Before any issue or assignee change, the workflow validates that the
 supplied account is an eligible assignable repository collaborator. A
@@ -418,6 +424,14 @@ existing issue is unassigned, a supplied valid reviewer fills the empty
 slot. Conflicting reviewer input fails closed with a conflict error rather
 than silently replacing the existing assignee.
 
+When opening a new monthly train, the workflow creates the replacement
+issue first, verifies its title and open state, and only then closes earlier
+open train issues. If creation or verification fails, the previous issue
+stays open. On a same-month rerun, the workflow verifies both reviewer
+fields (the verifier field and the pre-implementation checklist). Known
+`UNASSIGNED` placeholders are repaired; a missing, wrong, or conflicting
+field fails closed with no issue changes.
+
 **Recovery when the scheduled issue starts without a reviewer:**
 
 1. Do not start implementation PRs. The release remains blocked while the
@@ -425,10 +439,11 @@ than silently replacing the existing assignee.
 2. Choose an eligible repository collaborator who did not implement the
    reviewed changes. If needed, ask the repository owner to add that
    collaborator with issue-assignment access first.
-3. Run `gh workflow run release-train.yml -f reviewer=<github-login>`.
-   The same-month rerun finds the open train issue and fills the empty
-   reviewer slot only after validation succeeds. If validation fails, fix
-   the eligibility problem and retry; a failed validation changes no issue.
+3. Run `gh workflow run release-train.yml --ref main -f reviewer=<github-login>`.
+   The same-month rerun from the default branch finds the open train issue
+   and fills the empty reviewer slot only after validation succeeds. If
+   validation fails, fix the eligibility problem and retry; a failed
+   validation changes no issue.
 4. If the issue already has a different assignee, the workflow fails
    closed. Do not silently replace that reviewer. The release owner must
    resolve the conflict explicitly and record the agreed verifier change in

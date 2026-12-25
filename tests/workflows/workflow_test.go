@@ -24,7 +24,11 @@ type releaseTrainWorkflow struct {
 		} `yaml:"workflow_dispatch"`
 	} `yaml:"on"`
 	Permissions map[string]string `yaml:"permissions"`
-	Jobs        map[string]struct {
+	Concurrency struct {
+		Group            string `yaml:"group"`
+		CancelInProgress bool   `yaml:"cancel-in-progress"`
+	} `yaml:"concurrency"`
+	Jobs map[string]struct {
 		Permissions map[string]string `yaml:"permissions"`
 		Steps       []struct {
 			Name string            `yaml:"name"`
@@ -79,6 +83,13 @@ func TestReleaseTrainWorkflowShape(t *testing.T) {
 		}
 	}
 
+	if wf.Concurrency.Group != "release-train" {
+		t.Fatalf("concurrency group = %q, want release-train", wf.Concurrency.Group)
+	}
+	if wf.Concurrency.CancelInProgress {
+		t.Fatal("concurrency must set cancel-in-progress: false so runs serialize")
+	}
+
 	train, ok := wf.Jobs["train"]
 	if !ok {
 		t.Fatal("train job is missing")
@@ -102,6 +113,8 @@ func TestReleaseTrainWorkflowShape(t *testing.T) {
 				"GH_TOKEN":         "${{ secrets.GITHUB_TOKEN }}",
 				"GH_REPO":          "${{ github.repository }}",
 				"RELEASE_OWNER":    "${{ github.repository_owner }}",
+				"REF_NAME":         "${{ github.ref_name }}",
+				"DEFAULT_BRANCH":   "${{ github.event.repository.default_branch }}",
 				"VERSION_OVERRIDE": "${{ inputs.version }}",
 				"REVIEWER_INPUT":   "${{ inputs.reviewer }}",
 			}
@@ -125,13 +138,18 @@ func TestReleaseRunbookDocumentsMandatoryReviewerFlow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read runbook: %v", err)
 	}
-	doc := string(data)
+	doc := strings.Join(strings.Fields(string(data)), " ")
 	required := []string{
 		"before implementation PRs begin",
 		"did not implement the reviewed changes",
 		"No self-approval",
 		"UNASSIGNED — release blocked until assigned",
-		"gh workflow run release-train.yml -f reviewer=",
+		"gh workflow run release-train.yml --ref main -f reviewer=",
+		"default branch",
+		"Workflow concurrency serializes executions",
+		"creates the replacement issue first",
+		"previous issue stays open",
+		"verifies both reviewer fields",
 		"fails closed",
 		"candidate SHA",
 		"exact source SHA",
@@ -153,8 +171,12 @@ func TestReleaseTrainHelperExistsAndUsesSafeValidation(t *testing.T) {
 		"repos/$GH_REPO/assignees/$REVIEWER",
 		"UNASSIGNED — release blocked until assigned",
 		"no issue or assignee changes were made",
+		"must run from the default branch",
 		"Refusing to replace or add another reviewer",
 		"gh issue edit \"$EXISTING_NUMBER\" --add-assignee",
+		"normalize_reviewer_body",
+		"previous open release-train issues were not closed",
+		"failed verification",
 		"ACCEPT",
 		"REQUEST CHANGES",
 	} {

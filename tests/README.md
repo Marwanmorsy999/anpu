@@ -11,6 +11,11 @@ multi-stage pipeline fixtures, sample YAML configs, sample Burp/ZAP/HAR
 imports, sample Nuclei JSONL output, and soft-404 / WAF / CDN page
 pairs for false-positive regression tests.
 
+`tests/workflows/` holds workflow helper tests: a shell harness with a
+mocked `gh` CLI exercises release-train reviewer validation, assignment
+idempotency, and generated issue content, while a Go test checks the
+release-train workflow YAML/action pins and runbook requirements.
+
 Phase 0 safety net (per corroboration contract): pure-function units
 cover `findings.Deduplicate`, `scoring.ScoreFinding/ScoreAll/AggregateScore`,
 `models.DedupKey`, `diff.Compare`, `drift.Compare/ParserVersions`,

@@ -266,22 +266,30 @@ bandwidth tradeoff for stable URLs.
 
 ## 5. Release process for maintainers
 
-ANPU's release automation is tag-driven. A maintainer should:
+ANPU's release automation is tag-driven. The release owner and an independent verifier must be recorded on the release-train issue **before implementation PRs begin**.
 
-1. Make sure `main` is green in CI.
-2. Review `CHANGELOG.md` and update it for the release.
-3. Decide the semantic version and create a tag such as `v0.2.0`.
-4. Push the tag to GitHub:
+- The **release owner** is the repository owner recorded by the release-train workflow and is accountable for the train and the tag.
+- The **independent verifier** must be an eligible repository collaborator who did not implement the reviewed changes. No self-approval, fabricated reviewer, automatic `ACCEPT`, or inferred verdict is permitted.
+- The train issue records the exact source SHA to review. Update it to the exact final merged source commit after implementation PRs merge. Record a candidate SHA only when documentation-only closeout changes follow; verify with `git diff --stat <source>..<candidate>` that the candidate delta is docs-only.
+- The verifier must post an explicit `ACCEPT` or `REQUEST CHANGES` verdict in that issue for the exact source SHA (and candidate SHA if set). Without an explicit `ACCEPT`, the release is blocked.
+
+A maintainer should:
+
+1. At train kickoff, confirm the issue records the release owner, assigns an independent verifier before implementation PRs begin, and includes the exact source SHA field (plus candidate SHA only if docs-only closeout changes follow). If the scheduled issue has no reviewer, follow the recovery steps under "Monthly cadence" before starting implementation PRs.
+2. Make sure `main` is green in CI.
+3. Review `CHANGELOG.md` and update it for the release.
+4. Decide the semantic version and create a tag such as `v0.2.0`.
+5. Push the tag to GitHub:
 
 ```sh
 git tag v0.2.0
 git push origin v0.2.0
 ```
 
-5. GitHub Actions starts `.github/workflows/release.yml`.
-6. GoReleaser builds the configured OS/architecture matrix, creates archives, generates `checksums.txt`, and publishes the GitHub Release.
-7. The workflow then attests every file in `checksums.txt` (SLSA provenance), signs `checksums.txt` with keyless cosign, and uploads `checksums.txt.sigstore.json` to the release.
-8. The release workflow downloads the published Linux amd64 archive and runs `anpu --version` and `anpu --help` as a post-publish smoke test, then re-verifies the checksum, the cosign bundle, and the SLSA attestation against the published files.
+6. GitHub Actions starts `.github/workflows/release.yml`.
+7. GoReleaser builds the configured OS/architecture matrix, creates archives, generates `checksums.txt`, and publishes the GitHub Release.
+8. The workflow then attests every file in `checksums.txt` (SLSA provenance), signs `checksums.txt` with keyless cosign, and uploads `checksums.txt.sigstore.json` to the release.
+9. The release workflow downloads the published Linux amd64 archive and runs `anpu --version` and `anpu --help` as a post-publish smoke test, then re-verifies the checksum, the cosign bundle, and the SLSA attestation against the published files.
 
 **First-release example (v0.1.0):**
 
@@ -381,9 +389,53 @@ Child manifests of those indexes:
 
 `.github/workflows/release-train.yml` runs on the 1st of each month
 (and on demand): it computes the next minor version, snapshots the
-benchmark table, and opens a release-tracking issue with the checklist
-above pre-filled. Tagging stays human-owned — automation prepares the
-release, never publishes it.
+benchmark table, records the release owner and independent-verifier
+fields, and opens a release-tracking issue with the checklist above
+pre-filled. Tagging stays human-owned — automation prepares the release,
+never publishes it and never auto-assigns or auto-approves a reviewer.
+
+**Early reviewer assignment is mandatory.** The independent verifier must
+be assigned before implementation PRs begin, and must not be a person who
+implemented the reviewed changes. The verifier must post an explicit
+`ACCEPT` or `REQUEST CHANGES` verdict for the exact source SHA (plus the
+candidate SHA if docs-only closeout changes followed).
+
+Scheduled runs cannot receive a reviewer input. They create the issue
+with the verifier marked **UNASSIGNED — release blocked until assigned**;
+the workflow never guesses or auto-selects a reviewer. A manual dispatch
+accepts an optional `reviewer` input:
+
+```sh
+gh workflow run release-train.yml -f reviewer=<github-login>
+```
+
+Before any issue or assignee change, the workflow validates that the
+supplied account is an eligible assignable repository collaborator. A
+valid reviewer is assigned to the new issue. An invalid or non-collaborator
+login fails with no issue side effects. A same-month rerun is idempotent:
+it creates no duplicate and does not replace an existing reviewer. When the
+existing issue is unassigned, a supplied valid reviewer fills the empty
+slot. Conflicting reviewer input fails closed with a conflict error rather
+than silently replacing the existing assignee.
+
+**Recovery when the scheduled issue starts without a reviewer:**
+
+1. Do not start implementation PRs. The release remains blocked while the
+   verifier field is **UNASSIGNED — release blocked until assigned**.
+2. Choose an eligible repository collaborator who did not implement the
+   reviewed changes. If needed, ask the repository owner to add that
+   collaborator with issue-assignment access first.
+3. Run `gh workflow run release-train.yml -f reviewer=<github-login>`.
+   The same-month rerun finds the open train issue and fills the empty
+   reviewer slot only after validation succeeds. If validation fails, fix
+   the eligibility problem and retry; a failed validation changes no issue.
+4. If the issue already has a different assignee, the workflow fails
+   closed. Do not silently replace that reviewer. The release owner must
+   resolve the conflict explicitly and record the agreed verifier change in
+   the issue before implementation PRs begin.
+5. Confirm the issue names the release owner, the independent verifier, the
+   exact source SHA, and (only if docs-only closeout changes follow) the
+   candidate SHA.
 
 ## 6. Release checklist
 
@@ -399,7 +451,10 @@ Before creating the tag:
 - [ ] Docker build passes (default image and the `anpu-nuclei` target).
 - [ ] Installer matrix and tamper checks pass in CI.
 - [ ] The ANPU security integration scan passes.
-- [ ] The final head SHA has an independent verifier's explicit ACCEPT (never self-review).
+- [ ] Release owner and independent verifier were recorded on the release-train issue before implementation PRs began.
+- [ ] The independent verifier is not the person who implemented the reviewed changes (never self-review or self-approval).
+- [ ] The exact source SHA is named; candidate SHA is set only for a docs-only closeout delta.
+- [ ] The exact source SHA has an independent verifier's explicit `ACCEPT` (never self-review).
 - [ ] `README.md` matches the current CLI behavior.
 - [ ] `docs/cli.md`, `docs/configuration.md`, and `docs/scanners.md` match the current implementation.
 - [ ] `CHANGELOG.md` contains the release notes.

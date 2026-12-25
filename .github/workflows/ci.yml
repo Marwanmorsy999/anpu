@@ -417,6 +417,12 @@ jobs:
       - name: Run shellcheck (CI helper scripts)
         run: shellcheck scripts/ci/nocurl-path.sh
 
+      - name: Run shellcheck (release-train helper)
+        run: shellcheck scripts/release-train.sh
+
+      - name: Release-train workflow behaviour tests
+        run: bash tests/workflows/release-train-test.sh
+
   # Gate: every tracked shell script must use LF line endings. A single CR
   # byte breaks install.sh/install.ps1 sourcing on Linux runners and is the
   # most common Windows/WSL checkout regression. Fails the job (and thus the

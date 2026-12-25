@@ -91,14 +91,16 @@ validate_unassigned_reviewer_body() {
 }
 
 validate_assigned_reviewer_body() {
-  local body="$1" login="$2" field_line checklist_line field_count checklist_count field_any checklist_any
+  local body="$1" login="$2" field_line checklist_line field_count checklist_count field_any checklist_any unassigned_field_count unassigned_checklist_count
   field_line="- **Independent verifier:** @$login (assigned; must not be an implementer of reviewed changes)"
   checklist_line="- [x] Independent verifier assigned **before implementation PRs begin**: @$login"
-  if [[ "$body" == *"$UNASSIGNED_FIELD_LINE"* ]] || [[ "$body" == *"$UNASSIGNED_CHECKLIST_LINE"* ]]; then
-    return 1
-  fi
-  field_count="$(printf '%s\n' "$body" | grep -Fic -- "$field_line" || true)"
-  checklist_count="$(printf '%s\n' "$body" | grep -Fic -- "$checklist_line" || true)"
+  unassigned_field_count="$(printf '%s\n' "$body" | grep -Fxc -- "$UNASSIGNED_FIELD_LINE" || true)"
+  unassigned_checklist_count="$(printf '%s\n' "$body" | grep -Fxc -- "$UNASSIGNED_CHECKLIST_LINE" || true)"
+  [ "${unassigned_field_count:-0}" -eq 0 ] && [ "${unassigned_checklist_count:-0}" -eq 0 ] || return 1
+  # Both reviewer fields must match the complete expected line exactly; any
+  # trailing contradictory text makes the line count zero and fails closed.
+  field_count="$(printf '%s\n' "$body" | grep -Fxc -- "$field_line" || true)"
+  checklist_count="$(printf '%s\n' "$body" | grep -Fxc -- "$checklist_line" || true)"
   field_any="$(printf '%s\n' "$body" | grep -Eic '^- \*\*Independent verifier:\*\*' || true)"
   checklist_any="$(printf '%s\n' "$body" | grep -Eic '^- \[[ xX]\] Independent verifier assigned \*\*before implementation PRs begin\*\*' || true)"
   [ "${field_count:-0}" -eq 1 ] && [ "${checklist_count:-0}" -eq 1 ] && [ "${field_any:-0}" -eq 1 ] && [ "${checklist_any:-0}" -eq 1 ]
@@ -112,6 +114,33 @@ normalize_reviewer_body() {
   body="${body/"$UNASSIGNED_CHECKLIST_LINE"/"$checklist_line"}"
   validate_assigned_reviewer_body "$body" "$login" || return 1
   printf '%s' "$body"
+}
+
+# Close earlier open train issues once the current monthly issue is verified.
+# Any close failure fails the run and reports the incomplete cleanup so the
+# next run reconciles it.
+close_superseded_train_issues() {
+  local current="$1" open_issues n t ver
+  if ! open_issues="$(gh issue list --state open --search "Release train in:title" --json number --jq '.[].number')"; then
+    fail "could not list open release-train issues for cleanup of current issue #$current; cleanup is incomplete. Rerun to reconcile."
+  fi
+  while IFS= read -r n; do
+    [ -n "$n" ] || continue
+    [ "$n" != "$current" ] || continue
+    if ! t="$(gh issue view "$n" --json title --jq '.title')"; then
+      fail "could not read superseded release-train issue #$n; cleanup is incomplete. Rerun to reconcile."
+    fi
+    ver="$(printf '%s' "$t" | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true)"
+    if [ -n "$ver" ] && gh release view "$ver" >/dev/null 2>&1; then
+      if ! gh issue close "$n" -c "Release $ver shipped — closing train issue."; then
+        fail "failed to close shipped release-train issue #$n; cleanup is incomplete. Rerun to reconcile."
+      fi
+    else
+      if ! gh issue close "$n" -c "Superseded by the new release train issue #$current — one open train at a time (release-train dedupe)."; then
+        fail "failed to close superseded release-train issue #$n; cleanup is incomplete. Rerun to reconcile."
+      fi
+    fi
+  done <<< "$open_issues"
 }
 
 # Idempotent rerun for the existing monthly issue. Always validate the
@@ -141,10 +170,12 @@ if [ -n "$EXISTING_NUMBER" ]; then
       fi
       gh issue edit "$EXISTING_NUMBER" --add-assignee "$CANONICAL_REVIEWER" --body "$UPDATED_BODY"
       echo "Assigned @$CANONICAL_REVIEWER as independent verifier on issue #$EXISTING_NUMBER."
+      close_superseded_train_issues "$EXISTING_NUMBER"
       exit 0
     fi
     if validate_unassigned_reviewer_body "$EXISTING_BODY"; then
       echo "Issue #$EXISTING_NUMBER already open for $TITLE with both exact UNASSIGNED reviewer placeholders — nothing to do."
+      close_superseded_train_issues "$EXISTING_NUMBER"
       exit 0
     fi
     fail "issue #$EXISTING_NUMBER is unassigned but its reviewer fields are missing, inconsistent, or not both exact UNASSIGNED placeholders; refusing to accept it. No issue changes were made."
@@ -163,6 +194,7 @@ if [ -n "$EXISTING_NUMBER" ]; then
       else
         echo "Issue #$EXISTING_NUMBER already has independent verifier @$CANONICAL_REVIEWER and both reviewer fields are correct — nothing to do."
       fi
+      close_superseded_train_issues "$EXISTING_NUMBER"
       exit 0
     fi
     fail "conflict on issue #$EXISTING_NUMBER: existing assignee(s) $ASSIGNEE_DISPLAY conflict with supplied reviewer '@$CANONICAL_REVIEWER'. Refusing to replace or add another reviewer; no issue changes were made."
@@ -170,6 +202,7 @@ if [ -n "$EXISTING_NUMBER" ]; then
 
   if validate_assigned_reviewer_body "$EXISTING_BODY" "$EXISTING_ASSIGNEE"; then
     echo "Issue #$EXISTING_NUMBER already open for $TITLE with valid independent verifier @$EXISTING_ASSIGNEE — nothing to do."
+    close_superseded_train_issues "$EXISTING_NUMBER"
     exit 0
   fi
   fail "issue #$EXISTING_NUMBER is assigned to @$EXISTING_ASSIGNEE but its reviewer fields are missing, conflicting, or inconsistent; refusing to accept it. No issue changes were made."
@@ -264,10 +297,6 @@ fi
   echo "- [ ] Release notes identify features, fixes, limitations, breaking changes."
 } > "$BODY_FILE"
 
-# Snapshot older open train issues before creating the replacement. They are
-# closed only after the replacement exists and verifies.
-OLD_ISSUES="$(gh issue list --state open --search "Release train in:title" --json number --jq '.[].number')"
-
 if [ -n "$CANONICAL_REVIEWER" ]; then
   echo "Creating release-train issue with independent verifier @$CANONICAL_REVIEWER..."
   if ! CREATE_OUT="$(gh issue create --title "$TITLE" --body-file "$BODY_FILE" --assignee "$CANONICAL_REVIEWER")"; then
@@ -297,14 +326,4 @@ echo "Verified replacement issue #$NEW_NUMBER ($TITLE, OPEN)."
 
 # Close previous open train issues only after the replacement is verified:
 # shipped ones directly, unshipped ones as superseded.
-while IFS= read -r n; do
-  [ -n "$n" ] || continue
-  [ "$n" != "$NEW_NUMBER" ] || continue
-  t="$(gh issue view "$n" --json title --jq '.title')"
-  ver="$(printf '%s' "$t" | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true)"
-  if [ -n "$ver" ] && gh release view "$ver" >/dev/null 2>&1; then
-    gh issue close "$n" -c "Release $ver shipped — closing train issue."
-  else
-    gh issue close "$n" -c "Superseded by the new release train issue '$TITLE' — one open train at a time (release-train dedupe)."
-  fi
-done <<< "$OLD_ISSUES"
+close_superseded_train_issues "$NEW_NUMBER"

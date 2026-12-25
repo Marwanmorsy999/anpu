@@ -429,11 +429,17 @@ issue first, verifies its title and open state, and only then closes earlier
 open train issues. If creation or verification fails, the previous issue
 stays open. On a same-month rerun, with or without reviewer input, the
 workflow verifies both reviewer fields (the verifier field and the
-pre-implementation checklist). An unassigned issue must contain both exact
-`UNASSIGNED` placeholders. One assignee must match both fields. Known
-placeholders are repaired only when a matching reviewer input is supplied;
-a missing, wrong, inconsistent, or multiple-assignee state fails closed
-with no issue changes.
+pre-implementation checklist). Each field must match its complete expected
+line exactly; extra trailing text fails closed. An unassigned issue must
+contain both exact `UNASSIGNED` placeholders. One assignee must match both
+fields. Known placeholders are repaired only when a matching reviewer input
+is supplied; a missing, wrong, inconsistent, or multiple-assignee state
+fails closed with no issue changes.
+
+The same-month rerun also reconciles leftover cleanup. After validating the
+current monthly issue, it closes any older open train issues. If a close
+fails, the run fails and reports the incomplete cleanup explicitly; the
+next run retries the cleanup.
 
 **Recovery when the scheduled issue starts without a reviewer:**
 

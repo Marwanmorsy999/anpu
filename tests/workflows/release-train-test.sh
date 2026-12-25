@@ -123,7 +123,16 @@ if [ "$cmd" = "issue" ] && [ "$sub" = "edit" ]; then
   exit 0
 fi
 
-if [ "$cmd" = "issue" ] && { [ "$sub" = "close" ] || [ "$sub" = "comment" ]; }; then
+if [ "$cmd" = "issue" ] && [ "$sub" = "close" ]; then
+  n="${3:-}"
+  if [ -f "$state/fail_close_$n" ] || [ -f "$state/fail_close" ]; then
+    echo "simulated close failure for issue $n" >&2
+    exit 1
+  fi
+  exit 0
+fi
+
+if [ "$cmd" = "issue" ] && [ "$sub" = "comment" ]; then
   exit 0
 fi
 
@@ -711,6 +720,152 @@ if has_mutation; then
   check 19-multiple-with-input no-mutations fail "multiple-assignee issue was modified with input"
 else
   check 19-multiple-with-input no-mutations ok "no issue changes with multiple assignees and input"
+fi
+
+# --- case 20: verifier field with contradictory trailing text fails closed --
+new_state
+printf '115\n' > "$STATE/same_issue"
+printf 'alice\n' > "$STATE/assignees_115"
+printf 'alice\n' > "$STATE/eligible"
+cat > "$STATE/body_115" <<'EOF'
+- **Independent verifier:** @alice (assigned; must not be an implementer of reviewed changes) @bob
+- [x] Independent verifier assigned **before implementation PRs begin**: @alice
+EOF
+run_train case20-trailing-field alice
+say "--- case 20-trailing-field (exit $RC) ---"
+if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q 'reviewer fields are missing, conflicting, or inconsistent'; then
+  check 20-trailing-field rejected ok "verifier field with trailing text failed closed"
+else
+  check 20-trailing-field rejected fail "verifier field with trailing text was accepted (exit=$RC): $OUT"
+fi
+if has_mutation; then
+  check 20-trailing-field no-mutations fail "trailing-field issue was modified"
+else
+  check 20-trailing-field no-mutations ok "no issue changes on trailing verifier field"
+fi
+
+# --- case 21: checklist with contradictory trailing text fails closed ---------
+new_state
+printf '115\n' > "$STATE/same_issue"
+printf 'alice\n' > "$STATE/assignees_115"
+printf 'alice\n' > "$STATE/eligible"
+cat > "$STATE/body_115" <<'EOF'
+- **Independent verifier:** @alice (assigned; must not be an implementer of reviewed changes)
+- [x] Independent verifier assigned **before implementation PRs begin**: @alice @bob
+EOF
+run_train case21-trailing-checklist alice
+say "--- case 21-trailing-checklist (exit $RC) ---"
+if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q 'reviewer fields are missing, conflicting, or inconsistent'; then
+  check 21-trailing-checklist rejected ok "checklist with trailing text failed closed"
+else
+  check 21-trailing-checklist rejected fail "checklist with trailing text was accepted (exit=$RC): $OUT"
+fi
+if has_mutation; then
+  check 21-trailing-checklist no-mutations fail "trailing-checklist issue was modified"
+else
+  check 21-trailing-checklist no-mutations ok "no issue changes on trailing checklist"
+fi
+
+# --- case 22: no-input rerun reconciles leftover older train issues ----------
+new_state
+printf '115\n' > "$STATE/same_issue"
+: > "$STATE/assignees_115"
+cat > "$STATE/body_115" <<'EOF'
+- **Independent verifier:** **UNASSIGNED — release blocked until assigned.**
+- [ ] Independent verifier assigned **before implementation PRs begin**: **UNASSIGNED — release blocked until assigned.**
+EOF
+printf '77\n' > "$STATE/open_old"
+run_train case22-reconcile-unassigned ""
+say "--- case 22-reconcile-unassigned (exit $RC) ---"
+if [ "$RC" -eq 0 ] && grep -Eq '^issue close 77 ' "$STATE/calls.log"; then
+  check 22-reconcile-unassigned closed ok "leftover older train issue closed on rerun"
+else
+  check 22-reconcile-unassigned closed fail "leftover older train issue was not closed (exit=$RC): $OUT"
+fi
+if grep -Eq '^issue close 115( |$)' "$STATE/calls.log"; then
+  check 22-reconcile-unassigned current-open fail "current monthly issue was closed"
+else
+  check 22-reconcile-unassigned current-open ok "current monthly issue stayed open"
+fi
+
+# --- case 22b: no-input rerun with assigned reviewer reconciles leftovers ----
+new_state
+printf '115\n' > "$STATE/same_issue"
+printf 'bob\n' > "$STATE/assignees_115"
+cat > "$STATE/body_115" <<'EOF'
+- **Independent verifier:** @bob (assigned; must not be an implementer of reviewed changes)
+- [x] Independent verifier assigned **before implementation PRs begin**: @bob
+EOF
+printf '78\n' > "$STATE/open_old"
+run_train case22b-reconcile-assigned ""
+say "--- case 22b-reconcile-assigned (exit $RC) ---"
+if [ "$RC" -eq 0 ] && grep -Eq '^issue close 78 ' "$STATE/calls.log"; then
+  check 22b-reconcile-assigned closed ok "leftover older train issue closed on assigned rerun"
+else
+  check 22b-reconcile-assigned closed fail "leftover older train issue was not closed (exit=$RC): $OUT"
+fi
+
+# --- case 23: failed cleanup reports incomplete cleanup and next run heals --
+new_state
+printf '115\n' > "$STATE/same_issue"
+: > "$STATE/assignees_115"
+cat > "$STATE/body_115" <<'EOF'
+- **Independent verifier:** **UNASSIGNED — release blocked until assigned.**
+- [ ] Independent verifier assigned **before implementation PRs begin**: **UNASSIGNED — release blocked until assigned.**
+EOF
+printf '77\n' > "$STATE/open_old"
+: > "$STATE/fail_close_77"
+run_train case23-cleanup-fail ""
+say "--- case 23-cleanup-fail (exit $RC) ---"
+if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q 'cleanup is incomplete'; then
+  check 23-cleanup-fail reported ok "incomplete cleanup reported explicitly"
+else
+  check 23-cleanup-fail reported fail "incomplete cleanup was not reported (exit=$RC): $OUT"
+fi
+if grep -Eq '^issue (create|edit) ' "$STATE/calls.log" || grep -Eq '^issue close 115( |$)' "$STATE/calls.log"; then
+  check 23-cleanup-fail no-issue-edit fail "cleanup failure modified the monthly issue"
+else
+  check 23-cleanup-fail no-issue-edit ok "cleanup failure changed no monthly issue state"
+fi
+rm -f "$STATE/fail_close_77"
+: > "$STATE/calls.log"
+run_train case23-cleanup-heal ""
+say "--- case 23b-cleanup-heal (exit $RC) ---"
+if [ "$RC" -eq 0 ] && grep -Eq '^issue close 77 ' "$STATE/calls.log"; then
+  check 23b-cleanup-heal recovered ok "next run closed the leftover train issue"
+else
+  check 23b-cleanup-heal recovered fail "next run did not recover cleanup (exit=$RC): $OUT"
+fi
+
+# --- case 24: partial cleanup failure after new issue creation recovers ------
+new_state
+printf '77\n' > "$STATE/open_old"
+: > "$STATE/fail_close_77"
+run_train case24-partial-create ""
+say "--- case 24-partial-create (exit $RC) ---"
+if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q 'cleanup is incomplete'; then
+  check 24-partial-create reported ok "partial cleanup after create reported explicitly"
+else
+  check 24-partial-create reported fail "partial cleanup after create was not reported (exit=$RC): $OUT"
+fi
+if [ -f "$STATE/created_body.md" ]; then
+  cp "$STATE/created_body.md" "$STATE/body_999"
+fi
+printf '999\n' > "$STATE/same_issue"
+: > "$STATE/assignees_999"
+rm -f "$STATE/fail_close_77"
+: > "$STATE/calls.log"
+run_train case24-partial-recover ""
+say "--- case 24b-partial-recover (exit $RC) ---"
+if [ "$RC" -eq 0 ] && grep -Eq '^issue close 77 ' "$STATE/calls.log"; then
+  check 24b-partial-recover recovered ok "next run reconciled leftover train issue after partial failure"
+else
+  check 24b-partial-recover recovered fail "next run did not reconcile after partial failure (exit=$RC): $OUT"
+fi
+if grep -Eq '^issue close 999( |$)' "$STATE/calls.log"; then
+  check 24b-partial-recover current-open fail "existing monthly issue was closed during recovery"
+else
+  check 24b-partial-recover current-open ok "existing monthly issue stayed open during recovery"
 fi
 
 if [ "$FAILURES" -gt 0 ]; then

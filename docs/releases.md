@@ -427,10 +427,13 @@ than silently replacing the existing assignee.
 When opening a new monthly train, the workflow creates the replacement
 issue first, verifies its title and open state, and only then closes earlier
 open train issues. If creation or verification fails, the previous issue
-stays open. On a same-month rerun, the workflow verifies both reviewer
-fields (the verifier field and the pre-implementation checklist). Known
-`UNASSIGNED` placeholders are repaired; a missing, wrong, or conflicting
-field fails closed with no issue changes.
+stays open. On a same-month rerun, with or without reviewer input, the
+workflow verifies both reviewer fields (the verifier field and the
+pre-implementation checklist). An unassigned issue must contain both exact
+`UNASSIGNED` placeholders. One assignee must match both fields. Known
+placeholders are repaired only when a matching reviewer input is supplied;
+a missing, wrong, inconsistent, or multiple-assignee state fails closed
+with no issue changes.
 
 **Recovery when the scheduled issue starts without a reviewer:**
 

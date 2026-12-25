@@ -172,18 +172,23 @@ new_state() {
 run_train() {
   # run_train <case-name> <reviewer-input>
   reviewer="$2"
-  OUT="$(cd "$ROOT" && env \
-    PATH="$FAKE_BIN:$PATH" \
-    FAKE_GH_STATE="$STATE" \
-    FAKE_GH_LOG="$STATE/calls.log" \
-    FAKE_TITLE="$TITLE" \
-    GH_REPO="Marwanmorsy999/anpu" \
-    RELEASE_OWNER="Marwanmorsy999" \
-    REF_NAME="${TEST_REF_NAME:-main}" \
-    DEFAULT_BRANCH="${TEST_DEFAULT_BRANCH:-main}" \
-    VERSION_OVERRIDE="v9.9.9" \
-    REVIEWER_INPUT="$reviewer" \
-    bash "$SCRIPT" 2>&1)"
+  local -a env_args=(
+    "PATH=$FAKE_BIN:$PATH"
+    "FAKE_GH_STATE=$STATE"
+    "FAKE_GH_LOG=$STATE/calls.log"
+    "FAKE_TITLE=$TITLE"
+    "GH_REPO=Marwanmorsy999/anpu"
+    "RELEASE_OWNER=Marwanmorsy999"
+    "VERSION_OVERRIDE=v9.9.9"
+    "REVIEWER_INPUT=$reviewer"
+  )
+  if [ "${TEST_OMIT_REF_NAME:-0}" != "1" ]; then
+    env_args+=("REF_NAME=${TEST_REF_NAME-main}")
+  fi
+  if [ "${TEST_OMIT_DEFAULT_BRANCH:-0}" != "1" ]; then
+    env_args+=("DEFAULT_BRANCH=${TEST_DEFAULT_BRANCH-main}")
+  fi
+  OUT="$(cd "$ROOT" && env "${env_args[@]}" bash "$SCRIPT" 2>&1)"
   RC=$?
 }
 
@@ -323,7 +328,10 @@ fi
 new_state
 printf '115\n' > "$STATE/same_issue"
 : > "$STATE/assignees_115"
-printf '%s\n' '- **Independent verifier:** **UNASSIGNED — release blocked until assigned.**' > "$STATE/body_115"
+cat > "$STATE/body_115" <<'EOF'
+- **Independent verifier:** **UNASSIGNED — release blocked until assigned.**
+- [ ] Independent verifier assigned **before implementation PRs begin**: **UNASSIGNED — release blocked until assigned.**
+EOF
 run_train case5-rerun-no-reviewer ""
 say "--- case 5-rerun-no-reviewer (exit $RC) ---"
 if [ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -q 'already open'; then
@@ -410,7 +418,10 @@ fi
 new_state
 printf '115\n' > "$STATE/same_issue"
 printf 'bob\n' > "$STATE/assignees_115"
-printf '%s\n' '- **Independent verifier:** @bob (assigned)' > "$STATE/body_115"
+cat > "$STATE/body_115" <<'EOF'
+- **Independent verifier:** @bob (assigned; must not be an implementer of reviewed changes)
+- [x] Independent verifier assigned **before implementation PRs begin**: @bob
+EOF
 run_train case9-no-clear ""
 say "--- case 9-no-clear (exit $RC) ---"
 if [ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -q 'already open'; then
@@ -440,6 +451,60 @@ if [ -s "$STATE/calls.log" ]; then
   check 10-feature-branch no-gh-calls fail "gh was called before branch rejection: $(head -n1 "$STATE/calls.log")"
 else
   check 10-feature-branch no-gh-calls ok "no gh calls or issue mutations on feature branch"
+fi
+
+# --- case 10b: empty REF_NAME fails before any gh call ----------------------
+new_state
+printf 'alice\n' > "$STATE/eligible"
+printf '77\n' > "$STATE/open_old"
+TEST_REF_NAME= run_train case10b-empty-ref alice
+TEST_REF_NAME=main
+say "--- case 10b-empty-ref (exit $RC) ---"
+if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q 'requires non-empty REF_NAME and DEFAULT_BRANCH'; then
+  check 10b-empty-ref rejected ok "empty REF_NAME rejected"
+else
+  check 10b-empty-ref rejected fail "empty REF_NAME was not rejected (exit=$RC): $OUT"
+fi
+if [ -s "$STATE/calls.log" ]; then
+  check 10b-empty-ref no-gh-calls fail "gh was called before empty-REF rejection"
+else
+  check 10b-empty-ref no-gh-calls ok "no gh calls on empty REF_NAME"
+fi
+
+# --- case 10c: missing REF_NAME fails before any gh call --------------------
+new_state
+printf 'alice\n' > "$STATE/eligible"
+printf '77\n' > "$STATE/open_old"
+TEST_OMIT_REF_NAME=1 run_train case10c-missing-ref alice
+unset TEST_OMIT_REF_NAME
+say "--- case 10c-missing-ref (exit $RC) ---"
+if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q 'requires non-empty REF_NAME and DEFAULT_BRANCH'; then
+  check 10c-missing-ref rejected ok "missing REF_NAME rejected"
+else
+  check 10c-missing-ref rejected fail "missing REF_NAME was not rejected (exit=$RC): $OUT"
+fi
+if [ -s "$STATE/calls.log" ]; then
+  check 10c-missing-ref no-gh-calls fail "gh was called before missing-REF rejection"
+else
+  check 10c-missing-ref no-gh-calls ok "no gh calls on missing REF_NAME"
+fi
+
+# --- case 10d: missing DEFAULT_BRANCH fails before any gh call -------------
+new_state
+printf 'alice\n' > "$STATE/eligible"
+printf '77\n' > "$STATE/open_old"
+TEST_OMIT_DEFAULT_BRANCH=1 run_train case10d-missing-default alice
+unset TEST_OMIT_DEFAULT_BRANCH
+say "--- case 10d-missing-default (exit $RC) ---"
+if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q 'requires non-empty REF_NAME and DEFAULT_BRANCH'; then
+  check 10d-missing-default rejected ok "missing DEFAULT_BRANCH rejected"
+else
+  check 10d-missing-default rejected fail "missing DEFAULT_BRANCH was not rejected (exit=$RC): $OUT"
+fi
+if [ -s "$STATE/calls.log" ]; then
+  check 10d-missing-default no-gh-calls fail "gh was called before missing-default rejection"
+else
+  check 10d-missing-default no-gh-calls ok "no gh calls on missing DEFAULT_BRANCH"
 fi
 
 # --- case 11: simulated creation failure protects the previous issue --------
@@ -567,6 +632,85 @@ if has_mutation; then
   check 15-bad-checklist no-mutations fail "inconsistent checklist was edited"
 else
   check 15-bad-checklist no-mutations ok "no issue changes on inconsistent checklist"
+fi
+
+# --- case 16: no-input rerun validates unassigned placeholders --------------
+new_state
+printf '115\n' > "$STATE/same_issue"
+: > "$STATE/assignees_115"
+printf '%s\n' '- **Independent verifier:** **UNASSIGNED — release blocked until assigned.**' > "$STATE/body_115"
+run_train case16-unassigned-corrupt ""
+say "--- case 16-unassigned-corrupt (exit $RC) ---"
+if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q 'not both exact UNASSIGNED placeholders'; then
+  check 16-unassigned-corrupt rejected ok "incomplete UNASSIGNED body failed closed"
+else
+  check 16-unassigned-corrupt rejected fail "incomplete UNASSIGNED body was accepted (exit=$RC): $OUT"
+fi
+if has_mutation; then
+  check 16-unassigned-corrupt no-mutations fail "corrupt unassigned issue was modified"
+else
+  check 16-unassigned-corrupt no-mutations ok "no issue changes on corrupt unassigned body"
+fi
+
+# --- case 17: no-input rerun validates assigned reviewer fields --------------
+new_state
+printf '115\n' > "$STATE/same_issue"
+printf 'bob\n' > "$STATE/assignees_115"
+printf '%s\n' '- **Independent verifier:** @bob (assigned)' > "$STATE/body_115"
+run_train case17-assigned-corrupt ""
+say "--- case 17-assigned-corrupt (exit $RC) ---"
+if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q 'reviewer fields are missing, conflicting, or inconsistent'; then
+  check 17-assigned-corrupt rejected ok "incomplete assigned body failed closed"
+else
+  check 17-assigned-corrupt rejected fail "incomplete assigned body was accepted (exit=$RC): $OUT"
+fi
+if has_mutation; then
+  check 17-assigned-corrupt no-mutations fail "corrupt assigned issue was modified"
+else
+  check 17-assigned-corrupt no-mutations ok "no issue changes on corrupt assigned body"
+fi
+
+# --- case 18: multiple assignees fail closed even without new input ----------
+new_state
+printf '115\n' > "$STATE/same_issue"
+printf 'bob\nalice\n' > "$STATE/assignees_115"
+cat > "$STATE/body_115" <<'EOF'
+- **Independent verifier:** @bob (assigned; must not be an implementer of reviewed changes)
+- [x] Independent verifier assigned **before implementation PRs begin**: @bob
+EOF
+run_train case18-multiple-no-input ""
+say "--- case 18-multiple-no-input (exit $RC) ---"
+if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q 'multiple assignees'; then
+  check 18-multiple-no-input rejected ok "multiple assignees failed closed without input"
+else
+  check 18-multiple-no-input rejected fail "multiple assignees were accepted (exit=$RC): $OUT"
+fi
+if has_mutation; then
+  check 18-multiple-no-input no-mutations fail "multiple-assignee issue was modified"
+else
+  check 18-multiple-no-input no-mutations ok "no issue changes with multiple assignees"
+fi
+
+# --- case 19: multiple assignees fail closed with reviewer input ------------
+new_state
+printf '115\n' > "$STATE/same_issue"
+printf 'bob\nalice\n' > "$STATE/assignees_115"
+printf 'alice\n' > "$STATE/eligible"
+cat > "$STATE/body_115" <<'EOF'
+- **Independent verifier:** @bob (assigned; must not be an implementer of reviewed changes)
+- [x] Independent verifier assigned **before implementation PRs begin**: @bob
+EOF
+run_train case19-multiple-with-input alice
+say "--- case 19-multiple-with-input (exit $RC) ---"
+if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q 'multiple assignees'; then
+  check 19-multiple-with-input rejected ok "multiple assignees failed closed with input"
+else
+  check 19-multiple-with-input rejected fail "multiple assignees with input were accepted (exit=$RC): $OUT"
+fi
+if has_mutation; then
+  check 19-multiple-with-input no-mutations fail "multiple-assignee issue was modified with input"
+else
+  check 19-multiple-with-input no-mutations ok "no issue changes with multiple assignees and input"
 fi
 
 if [ "$FAILURES" -gt 0 ]; then

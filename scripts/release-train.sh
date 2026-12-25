@@ -37,8 +37,12 @@ valid_login() {
 UNASSIGNED_FIELD_LINE='- **Independent verifier:** **UNASSIGNED — release blocked until assigned.**'
 UNASSIGNED_CHECKLIST_LINE='- [ ] Independent verifier assigned **before implementation PRs begin**: **UNASSIGNED — release blocked until assigned.**'
 
-DEFAULT_BRANCH="${DEFAULT_BRANCH:-main}"
-if [ -n "${REF_NAME:-}" ] && [ "$REF_NAME" != "$DEFAULT_BRANCH" ]; then
+REF_NAME="${REF_NAME:-}"
+DEFAULT_BRANCH="${DEFAULT_BRANCH:-}"
+if [ -z "$REF_NAME" ] || [ -z "$DEFAULT_BRANCH" ]; then
+  fail "release-train workflow requires non-empty REF_NAME and DEFAULT_BRANCH; no issue or assignee changes were made."
+fi
+if [ "$REF_NAME" != "$DEFAULT_BRANCH" ]; then
   fail "release-train workflow must run from the default branch '$DEFAULT_BRANCH' (got '$REF_NAME'); no issue or assignee changes were made."
 fi
 
@@ -77,12 +81,19 @@ SOURCE_SHA="$(git rev-parse HEAD)"
 
 EXISTING_NUMBER="$(gh issue list --state open --search "$TITLE in:title" --json number --jq '.[0].number // empty')"
 
-normalize_reviewer_body() {
+validate_unassigned_reviewer_body() {
+  local body="$1" field_count checklist_count field_any checklist_any
+  field_count="$(printf '%s\n' "$body" | grep -Fxc -- "$UNASSIGNED_FIELD_LINE" || true)"
+  checklist_count="$(printf '%s\n' "$body" | grep -Fxc -- "$UNASSIGNED_CHECKLIST_LINE" || true)"
+  field_any="$(printf '%s\n' "$body" | grep -Eic '^- \*\*Independent verifier:\*\*' || true)"
+  checklist_any="$(printf '%s\n' "$body" | grep -Eic '^- \[[ xX]\] Independent verifier assigned \*\*before implementation PRs begin\*\*' || true)"
+  [ "${field_count:-0}" -eq 1 ] && [ "${checklist_count:-0}" -eq 1 ] && [ "${field_any:-0}" -eq 1 ] && [ "${checklist_any:-0}" -eq 1 ]
+}
+
+validate_assigned_reviewer_body() {
   local body="$1" login="$2" field_line checklist_line field_count checklist_count field_any checklist_any
   field_line="- **Independent verifier:** @$login (assigned; must not be an implementer of reviewed changes)"
   checklist_line="- [x] Independent verifier assigned **before implementation PRs begin**: @$login"
-  body="${body/"$UNASSIGNED_FIELD_LINE"/"$field_line"}"
-  body="${body/"$UNASSIGNED_CHECKLIST_LINE"/"$checklist_line"}"
   if [[ "$body" == *"$UNASSIGNED_FIELD_LINE"* ]] || [[ "$body" == *"$UNASSIGNED_CHECKLIST_LINE"* ]]; then
     return 1
   fi
@@ -90,13 +101,21 @@ normalize_reviewer_body() {
   checklist_count="$(printf '%s\n' "$body" | grep -Fic -- "$checklist_line" || true)"
   field_any="$(printf '%s\n' "$body" | grep -Eic '^- \*\*Independent verifier:\*\*' || true)"
   checklist_any="$(printf '%s\n' "$body" | grep -Eic '^- \[[ xX]\] Independent verifier assigned \*\*before implementation PRs begin\*\*' || true)"
-  if [ "${field_count:-0}" -ne 1 ] || [ "${checklist_count:-0}" -ne 1 ] || [ "${field_any:-0}" -ne 1 ] || [ "${checklist_any:-0}" -ne 1 ]; then
-    return 1
-  fi
+  [ "${field_count:-0}" -eq 1 ] && [ "${checklist_count:-0}" -eq 1 ] && [ "${field_any:-0}" -eq 1 ] && [ "${checklist_any:-0}" -eq 1 ]
+}
+
+normalize_reviewer_body() {
+  local body="$1" login="$2" field_line checklist_line
+  field_line="- **Independent verifier:** @$login (assigned; must not be an implementer of reviewed changes)"
+  checklist_line="- [x] Independent verifier assigned **before implementation PRs begin**: @$login"
+  body="${body/"$UNASSIGNED_FIELD_LINE"/"$field_line"}"
+  body="${body/"$UNASSIGNED_CHECKLIST_LINE"/"$checklist_line"}"
+  validate_assigned_reviewer_body "$body" "$login" || return 1
   printf '%s' "$body"
 }
 
-# Idempotent rerun for the existing monthly issue.
+# Idempotent rerun for the existing monthly issue. Always validate the
+# existing assignee state and both reviewer fields, even without new input.
 if [ -n "$EXISTING_NUMBER" ]; then
   EXISTING_ASSIGNEES="$(gh issue view "$EXISTING_NUMBER" --json assignees --jq '.assignees[].login')"
   EXISTING_BODY="$(gh issue view "$EXISTING_NUMBER" --json body --jq '.body')"
@@ -107,23 +126,32 @@ if [ -n "$EXISTING_NUMBER" ]; then
     ASSIGNEE_COUNT="$(printf '%s\n' "$ASSIGNEE_LINES" | wc -l | tr -d ' ')"
   fi
 
-  if [ -z "$CANONICAL_REVIEWER" ]; then
-    echo "Issue #$EXISTING_NUMBER already open for $TITLE — nothing to do."
-    exit 0
+  ASSIGNEE_DISPLAY="$(printf '%s' "$ASSIGNEE_LINES" | tr '\n' ',' | sed 's/,$//; s/,/, @/g')"
+  ASSIGNEE_DISPLAY="@$ASSIGNEE_DISPLAY"
+
+  if [ "$ASSIGNEE_COUNT" -gt 1 ]; then
+    fail "conflict on issue #$EXISTING_NUMBER: existing assignee(s) $ASSIGNEE_DISPLAY include multiple assignees; cannot validate one independent verifier. Refusing to accept or modify the issue; no issue changes were made."
   fi
 
   if [ "$ASSIGNEE_COUNT" -eq 0 ]; then
-    UPDATED_BODY="$(normalize_reviewer_body "$EXISTING_BODY" "$CANONICAL_REVIEWER" || true)"
-    if [ -z "$UPDATED_BODY" ]; then
-      fail "issue #$EXISTING_NUMBER is unassigned but its reviewer fields are missing or inconsistent; refusing to assign a reviewer without a valid issue record. No issue changes were made."
+    if [ -n "$CANONICAL_REVIEWER" ]; then
+      UPDATED_BODY="$(normalize_reviewer_body "$EXISTING_BODY" "$CANONICAL_REVIEWER" || true)"
+      if [ -z "$UPDATED_BODY" ]; then
+        fail "issue #$EXISTING_NUMBER is unassigned but its reviewer fields are missing or inconsistent; refusing to assign a reviewer without a valid issue record. No issue changes were made."
+      fi
+      gh issue edit "$EXISTING_NUMBER" --add-assignee "$CANONICAL_REVIEWER" --body "$UPDATED_BODY"
+      echo "Assigned @$CANONICAL_REVIEWER as independent verifier on issue #$EXISTING_NUMBER."
+      exit 0
     fi
-    gh issue edit "$EXISTING_NUMBER" --add-assignee "$CANONICAL_REVIEWER" --body "$UPDATED_BODY"
-    echo "Assigned @$CANONICAL_REVIEWER as independent verifier on issue #$EXISTING_NUMBER."
-    exit 0
+    if validate_unassigned_reviewer_body "$EXISTING_BODY"; then
+      echo "Issue #$EXISTING_NUMBER already open for $TITLE with both exact UNASSIGNED reviewer placeholders — nothing to do."
+      exit 0
+    fi
+    fail "issue #$EXISTING_NUMBER is unassigned but its reviewer fields are missing, inconsistent, or not both exact UNASSIGNED placeholders; refusing to accept it. No issue changes were made."
   fi
 
-  if [ "$ASSIGNEE_COUNT" -eq 1 ]; then
-    EXISTING_ASSIGNEE="$(printf '%s' "$ASSIGNEE_LINES" | tr -d '\r')"
+  EXISTING_ASSIGNEE="$(printf '%s' "$ASSIGNEE_LINES" | tr -d '\r')"
+  if [ -n "$CANONICAL_REVIEWER" ]; then
     if [ "$(lower "$EXISTING_ASSIGNEE")" = "$(lower "$CANONICAL_REVIEWER")" ]; then
       NORMALIZED_BODY="$(normalize_reviewer_body "$EXISTING_BODY" "$CANONICAL_REVIEWER" || true)"
       if [ -z "$NORMALIZED_BODY" ]; then
@@ -137,11 +165,14 @@ if [ -n "$EXISTING_NUMBER" ]; then
       fi
       exit 0
     fi
+    fail "conflict on issue #$EXISTING_NUMBER: existing assignee(s) $ASSIGNEE_DISPLAY conflict with supplied reviewer '@$CANONICAL_REVIEWER'. Refusing to replace or add another reviewer; no issue changes were made."
   fi
 
-  ASSIGNEE_DISPLAY="$(printf '%s' "$ASSIGNEE_LINES" | tr '\n' ',' | sed 's/,$//; s/,/, @/g')"
-  ASSIGNEE_DISPLAY="@$ASSIGNEE_DISPLAY"
-  fail "conflict on issue #$EXISTING_NUMBER: existing assignee(s) $ASSIGNEE_DISPLAY conflict with supplied reviewer '@$CANONICAL_REVIEWER'. Refusing to replace or add another reviewer; no issue changes were made."
+  if validate_assigned_reviewer_body "$EXISTING_BODY" "$EXISTING_ASSIGNEE"; then
+    echo "Issue #$EXISTING_NUMBER already open for $TITLE with valid independent verifier @$EXISTING_ASSIGNEE — nothing to do."
+    exit 0
+  fi
+  fail "issue #$EXISTING_NUMBER is assigned to @$EXISTING_ASSIGNEE but its reviewer fields are missing, conflicting, or inconsistent; refusing to accept it. No issue changes were made."
 fi
 
 # Build the issue body before creating the replacement or closing any train.

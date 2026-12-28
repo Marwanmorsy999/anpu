@@ -367,6 +367,13 @@ The returned `docker-content-digest` header value is the index digest.
 For individual platform manifests use
 `docker buildx imagetools inspect ghcr.io/marwanmorsy999/anpu:${tag}`.
 
+**Authoritative index digests for v0.6.0** (from release workflow run `52365043368`, `docker` job, "Report GHCR image digests" step):
+
+| Tag | Index digest |
+|---|---|
+| `:v0.6.0`, `:latest` | `sha256:cdf79eec3118328f957ffba754ead68bf3002b6f0b3d147d534883445699beec` |
+| `:v0.6.0-nuclei`, `:nuclei` | `sha256:edfe1fcab793a12bed43ca86a28062324717c3314a6384f1224fa947e7140b5f` |
+
 **Authoritative index digests for v0.5.11** (re-verified anonymously
 against GHCR on 2026-12-05; release workflow run `47365335283`, the
 single successful `docker` attempt):
